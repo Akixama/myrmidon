@@ -19,7 +19,7 @@ The main product. A static site, so there's no server or database:
 - Keys are made in the browser and encrypted with the user's password (PBKDF2 + AES-GCM) in localStorage. **Download backup** saves the same encrypted file, and the app can restore from it.
 - Users fund the dev wallet by sending HYPE to it, or with one click from MetaMask or Rabby.
 - It uses the same engine as the bot: `src/kit.ts`, `src/launchpad.ts` and `src/deploy.ts`, imported as `@core`.
-- Settings (all optional, at build time): `VITE_FEE_WALLET`, `VITE_FEE_BPS` (default 50), `VITE_RPC_URLS`, `VITE_EXPLORER_URL`.
+- Settings (all optional, at build time): `VITE_FEE_WALLET`, `VITE_FEE_BPS` (default 100, i.e. 1%), `VITE_RPC_URLS`, `VITE_EXPLORER_URL`.
 
 ```
 cd web

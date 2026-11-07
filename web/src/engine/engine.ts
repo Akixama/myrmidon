@@ -26,7 +26,7 @@ const erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'f
 const initializeEvent = parseAbiItem('event Initialize(bytes32 indexed id, address indexed currency0, address indexed currency1, uint24 fee, int24 tickSpacing, address hooks, uint160 sqrtPriceX96, int24 tick)');
 
 const FEE_WALLET = import.meta.env.VITE_FEE_WALLET ? getAddress(import.meta.env.VITE_FEE_WALLET as string) : undefined;
-const FEE_BPS = BigInt(import.meta.env.VITE_FEE_BPS ?? 50);
+const FEE_BPS = BigInt(import.meta.env.VITE_FEE_BPS ?? 100);
 export const SLIPPAGE_BPS = 500;
 export const MAX_WALLETS = 20;
 const BIG = parseEther('1000000');

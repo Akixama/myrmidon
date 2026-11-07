@@ -24,6 +24,6 @@ services:
       - key: FEE_WALLET
         sync: false
       - key: FEE_BPS
-        value: "50"
+        value: "100"
       - key: PINATA_JWT
         sync: false

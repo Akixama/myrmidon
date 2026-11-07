@@ -14,7 +14,7 @@ const schema = z.object({
   ELYSIUM_EXPLORER_URL: z.string().default('https://elysium.kinetiq.xyz/explorer'),
   // Your wallet for the kit fee. No fee is taken while it's empty.
   FEE_WALLET: z.string().optional(),
-  FEE_BPS: z.coerce.number().int().min(0).max(500).default(50), // 0.5% of the HYPE spent on a launch
+  FEE_BPS: z.coerce.number().int().min(0).max(500).default(100), // 1% of the HYPE spent on a launch
   MAX_WALLETS: z.coerce.number().int().min(1).max(40).default(20),
   SLIPPAGE_BPS: z.coerce.number().int().min(0).max(5000).default(500),
   // Optional: lets users send a photo for the token image (uploaded to IPFS through Pinata).
