@@ -18,17 +18,17 @@ The main product. A static site, so there's no server or database:
 
 - Keys are made in the browser and encrypted with the user's password (PBKDF2 + AES-GCM) in localStorage. **Download backup** saves the same encrypted file, and the app can restore from it.
 - Users fund the dev wallet by sending HYPE to it, or with one click from MetaMask or Rabby.
-- It uses the same engine as the bot: ,  and , imported as .
-- Settings (all optional, at build time): ,  (default 50), , .
+- It uses the same engine as the bot: `src/kit.ts`, `src/launchpad.ts` and `src/deploy.ts`, imported as `@core`.
+- Settings (all optional, at build time): `VITE_FEE_WALLET`, `VITE_FEE_BPS` (default 50), `VITE_RPC_URLS`, `VITE_EXPLORER_URL`.
 
-\
-> myrmidon-web@0.1.0 build
-> tsc --noEmit && vite build
+```
+cd web
+npm ci
+npm run dev      # local site
+npm run build    # static files in web/dist; deploy to Vercel (vercel.json included)
+```
 
-error TS2688: Cannot find type definition file for 'vite/client'.
-  The file is in the program because:
-    Entry point of type library 'vite/client' specified in compilerOptions
-To try the site against a local mainnet fork, run , then start the site with . Checked 7 Nov 2026: launch with 10 wallets, sell 50%, collect, sell 100%, and lock/unlock all worked from the UI.
+To try the site against a local mainnet fork, run `npx hardhat node --port 8547` from the repo root, then start the site with `VITE_RPC_URLS=http://127.0.0.1:8547`. Checked on 7 Nov 2026: a launch with 10 wallets, sell 50%, collect, sell 100%, and lock/unlock all worked from the UI.
 
 ## Telegram bot (src/)
 
