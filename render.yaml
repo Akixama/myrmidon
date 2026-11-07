@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: myrmidon-bot
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: BOT_TOKEN
+        sync: false
+      # Generated once by Render. COPY IT SOMEWHERE SAFE: if it's lost, every wallet is lost.
+      - key: MASTER_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: ELYSIUM_CHAIN_ID
+        value: "99901"
+      - key: ELYSIUM_RPC_URL
+        value: https://rpc.agoradex.app,https://rpc.thekleos.xyz/rpc,https://rpc-live.elysp.com
+      - key: FEE_WALLET
+        sync: false
+      - key: FEE_BPS
+        value: "50"
+      - key: PINATA_JWT
+        sync: false

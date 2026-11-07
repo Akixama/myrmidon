@@ -1,0 +1,71 @@
+import { encodeFunctionData, keccak256, parseAbi, toHex, type Address, type Hex } from 'viem';
+
+/**
+ * The busiest Elysium launchpad (about 9 in 10 launches as of 7 Nov 2026): Uniswap v4
+ * pools on the shared pool manager 0xe2e1…, hook 0x6b12…, created by factory 0x38d3….
+ * The launch() layout was read from real launches onchain.
+ */
+export const MAIN_LAUNCHPAD = {
+  name: 'Elysium v4 launchpad',
+  factory: '0x38d3ef3a06d18fa3286fb5deafe611be725fcd15' as Address,
+  poolManager: '0xe2e105d3f7209a9da11f83ccf3e7398a753823f1' as Address,
+  pool: {
+    router: '0x1b341fdd55d56f8e08409a2c25ddfad93eb03c1a' as Address, // Universal Router
+    fee: 0x800000, // dynamic: the hook sets the fee
+    tickSpacing: 200,
+    hooks: '0x6b1216A40B65c83e9c9e18a562C446697B8cf8EC' as Address,
+  },
+} as const;
+
+// Field meanings come from comparing 40 real launches (7 Nov 2026):
+//   metadataUri: optional ipfs link, often empty
+//   meta.image:  token image (ipfs:// or https://)
+//   socials:     slot 0 Telegram links, slot 1 X links, slot 3 websites; 2 and 4 unused by most
+//   category:    small number (0–7) the launchpad's site sets; 0 is the most common
+//   supply:      1e27 (1 billion tokens with 18 decimals) on most launches
+//   devMinOut:   fewest tokens the dev buy accepts (0 with no dev buy)
+export const launchAbi = parseAbi([
+  'function launch((string name, string symbol, string metadataUri, (string image, string description, (string telegram, string x, string s2, string website, string s4) socials) meta, uint256 category, uint256 supply, bytes32 salt, address[] feeRecipients, uint16[] feeShares, uint256 devBuy, uint256 devMinOut, (uint256 deadline, uint8 v, bytes32 r, bytes32 s) sig) p) payable returns (address)',
+]);
+
+export interface TokenInfo {
+  name: string;
+  symbol: string;
+  image: string; // ipfs:// or https:// url, may be empty
+  description?: string;
+  website?: string;
+  x?: string;
+  telegram?: string;
+}
+
+const ZERO32 = `0x${'0'.repeat(64)}` as Hex;
+
+/** launch() calldata. Creator fees go 100% to `feeTo` (the dev wallet). */
+export function encodeLaunch(t: TokenInfo, devBuy: bigint, devMinOut: bigint, feeTo: Address, salt: Hex): Hex {
+  return encodeFunctionData({
+    abi: launchAbi,
+    functionName: 'launch',
+    args: [
+      {
+        name: t.name,
+        symbol: t.symbol,
+        metadataUri: '',
+        meta: {
+          image: t.image,
+          description: t.description ?? '',
+          socials: { telegram: t.telegram ?? '', x: t.x ?? '', s2: '', website: t.website ?? '', s4: '' },
+        },
+        category: 0n,
+        supply: 10n ** 27n,
+        salt,
+        feeRecipients: [feeTo],
+        feeShares: [10000],
+        devBuy,
+        devMinOut,
+        sig: { deadline: 0n, v: 0, r: ZERO32, s: ZERO32 },
+      },
+    ],
+  });
+}
+
+export const newSalt = (symbol: string): Hex => keccak256(toHex(`${symbol}:${Date.now()}:${Math.random()}`));
