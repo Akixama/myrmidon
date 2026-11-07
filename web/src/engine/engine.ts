@@ -20,7 +20,7 @@ import { launchGas } from '@core/deploy';
 import { deadlineIn, encodeExecute, encodeKitLaunch, encodeSellAll, encodeSweepFor, kitAbi, kitCode, signController, type LaunchPlan, type SellLeg } from '@core/kit';
 import { MAIN_LAUNCHPAD, encodeLaunch, newSalt, type TokenInfo } from '@core/launchpad';
 import { bundleAuthorizations, client, elysium, ensureKitDeployed, sendAsKit, walletFor } from './chain';
-import type { StoredLaunch, Vault } from './vault';
+import type { SavedWallet, StoredLaunch, Vault } from './vault';
 
 const erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'function totalSupply() view returns (uint256)']);
 const initializeEvent = parseAbiItem('event Initialize(bytes32 indexed id, address indexed currency0, address indexed currency1, uint24 fee, int24 tickSpacing, address hooks, uint160 sqrtPriceX96, int24 tick)');
@@ -36,10 +36,12 @@ export interface Draft extends TokenInfo {
   devBuy: bigint;
   wallets: number;
   eachBuy: bigint;
+  useWallets?: Address[]; // saved wallets to use as bundle wallets instead of fresh ones
 }
 
 export interface Preview {
   draft: Draft;
+  dev: Address;
   token: Address;
   block: bigint;
   devPct: number;
@@ -74,15 +76,69 @@ const minus = (x: bigint, bps: number) => (x * BigInt(10_000 - bps)) / 10_000n;
 export const feeFor = (spend: bigint) => (FEE_WALLET ? (spend * FEE_BPS) / 10_000n : 0n);
 
 export class Engine {
-  readonly dev: PrivateKeyAccount;
   private busy = false;
 
-  constructor(readonly vault: Vault) {
-    this.dev = privateKeyToAccount(vault.data.dev);
-  }
+  constructor(readonly vault: Vault) {}
 
   static newDevKey(): Hex {
     return generatePrivateKey();
+  }
+
+  /** The active dev wallet: it launches, buys and receives sales. */
+  get dev(): PrivateKeyAccount {
+    return privateKeyToAccount(this.vault.data.dev);
+  }
+
+  /** The dev wallet that launched `l` (sales and collects go through it). */
+  devFor(l: StoredLaunch): PrivateKeyAccount {
+    const w = this.vault.data.wallets.find((x) => x.address === l.dev);
+    if (!w) throw new Error(`The dev wallet for $${l.symbol} isn't in this browser. Import its key on the Wallet page`);
+    return privateKeyToAccount(w.key);
+  }
+
+  // ---- wallets ----
+
+  wallets(): SavedWallet[] {
+    return this.vault.data.wallets;
+  }
+
+  /** Adds wallets by private key. Returns how many were new. */
+  async importKeys(keys: string[]): Promise<number> {
+    let added = 0;
+    await this.vault.update((v) => {
+      for (const raw of keys) {
+        const key = (raw.startsWith('0x') ? raw : `0x${raw}`).toLowerCase() as Hex;
+        const address = privateKeyToAccount(key).address;
+        if (v.wallets.some((w) => w.address === address)) continue;
+        v.wallets.push({ address, key, label: `Imported ${v.wallets.filter((w) => w.imported).length + 1}`, imported: true, createdAt: Date.now() });
+        added++;
+      }
+    });
+    return added;
+  }
+
+  async newWallet(): Promise<SavedWallet> {
+    const key = generatePrivateKey();
+    const w: SavedWallet = { address: privateKeyToAccount(key).address, key, label: `Wallet ${this.vault.data.wallets.length + 1}`, imported: false, createdAt: Date.now() };
+    await this.vault.update((v) => v.wallets.push(w));
+    return w;
+  }
+
+  async setDev(address: Address): Promise<void> {
+    const w = this.vault.data.wallets.find((x) => x.address === address);
+    if (!w) throw new Error('Unknown wallet');
+    await this.vault.update((v) => (v.dev = w.key));
+  }
+
+  /** Every key in this browser as plain text: dev wallets, then each launch's bundle wallets. */
+  exportKeysText(): string {
+    const lines = ['# Myrmidon wallet keys. Anyone with a key controls that wallet.', `# Exported ${new Date().toISOString()}`, '', '# Your wallets'];
+    for (const w of this.vault.data.wallets) lines.push(`${w.label}\t${w.address}\t${w.key}`);
+    for (const l of this.launches()) {
+      lines.push('', `# $${l.symbol} (${l.name}) bundle wallets`);
+      l.wallets.forEach((w, i) => lines.push(`W${i + 1}\t${w.address}\t${w.key}`));
+    }
+    return lines.join('\n') + '\n';
   }
 
   balance(address: Address = this.dev.address) {
@@ -100,32 +156,42 @@ export class Engine {
   // ---- launch ----
 
   async preview(d: Draft): Promise<Preview> {
-    if (!Number.isInteger(d.wallets) || d.wallets < 1 || d.wallets > MAX_WALLETS) throw new Error(`Use 1 to ${MAX_WALLETS} bundle wallets`);
-    const bundle = Array.from({ length: d.wallets }, () => {
-      const key = generatePrivateKey();
-      return { key, account: privateKeyToAccount(key) };
+    const dev = this.dev;
+    const own = (d.useWallets ?? []).map((a) => {
+      const w = this.vault.data.wallets.find((x) => x.address === a);
+      if (!w) throw new Error('One of the chosen wallets is no longer saved here');
+      if (w.address === dev.address) throw new Error("The dev wallet can't also be a bundle wallet");
+      return { key: w.key, account: privateKeyToAccount(w.key) };
     });
-    const spend = d.devBuy + d.eachBuy * BigInt(d.wallets);
+    const count = own.length || d.wallets;
+    if (!Number.isInteger(count) || count < 1 || count > MAX_WALLETS) throw new Error(`Use 1 to ${MAX_WALLETS} bundle wallets`);
+    const bundle = own.length
+      ? own
+      : Array.from({ length: count }, () => {
+          const key = generatePrivateKey();
+          return { key, account: privateKeyToAccount(key) };
+        });
+    const spend = d.devBuy + d.eachBuy * BigInt(count);
     const fee = feeFor(spend);
     const salt = newSalt(d.symbol);
     const addrs = bundle.map((b) => b.account.address);
-    const plan = this.plan(encodeLaunch(d, d.devBuy, 0n, this.dev.address, salt), d, addrs, addrs.map(() => 0n), fee);
+    const plan = this.plan(dev.address, encodeLaunch(d, d.devBuy, 0n, dev.address, salt), d, addrs, addrs.map(() => 0n), fee);
 
-    const token = decodeAbiParameters(parseAbiParameters('address'), await this.simulate(encodeKitLaunch(plan)))[0] as Address;
-    const holders = [this.dev.address, ...addrs];
+    const token = decodeAbiParameters(parseAbiParameters('address'), await this.simulate(dev.address, encodeKitLaunch(plan)))[0] as Address;
+    const holders = [dev.address, ...addrs];
     const calls = [
-      { target: this.dev.address, value: 0n, data: encodeKitLaunch(plan) },
+      { target: dev.address, value: 0n, data: encodeKitLaunch(plan) },
       ...holders.map((h) => ({ target: token, value: 0n, data: encodeFunctionData({ abi: erc20, functionName: 'balanceOf', args: [h] }) })),
       { target: token, value: 0n, data: encodeFunctionData({ abi: erc20, functionName: 'totalSupply' }) },
     ];
-    const rets = decodeFunctionResult({ abi: kitAbi, functionName: 'execute', data: await this.simulate(encodeExecute(calls)) }) as Hex[];
+    const rets = decodeFunctionResult({ abi: kitAbi, functionName: 'execute', data: await this.simulate(dev.address, encodeExecute(calls)) }) as Hex[];
     const bals = rets.slice(1, 1 + holders.length).map(num);
     const supply = num(rets[1 + holders.length]!);
-
-    const [balance, fees, block] = await Promise.all([this.balance(), client.estimateFeesPerGas(), client.getBlockNumber()]);
-    const gasCost = launchGas(d.wallets) * fees.maxFeePerGas!;
+    const [balance, fees, block] = await Promise.all([this.balance(dev.address), client.estimateFeesPerGas(), client.getBlockNumber()]);
+    const gasCost = launchGas(count) * fees.maxFeePerGas!;
     return {
-      draft: d,
+      draft: { ...d, wallets: count },
+      dev: dev.address,
       token,
       block,
       devPct: pctOf(bals[0]!, supply),
@@ -138,7 +204,7 @@ export class Engine {
       enough: balance >= spend + fee + gasCost,
       bundle,
       minOuts: bals.slice(1).map((b) => minus(b, SLIPPAGE_BPS)),
-      launchData: encodeLaunch(d, d.devBuy, d.devBuy > 0n ? minus(bals[0]!, SLIPPAGE_BPS) : 0n, this.dev.address, salt),
+      launchData: encodeLaunch(d, d.devBuy, d.devBuy > 0n ? minus(bals[0]!, SLIPPAGE_BPS) : 0n, dev.address, salt),
     };
   }
 
@@ -146,8 +212,11 @@ export class Engine {
   async launchToken(p: Preview, onSent?: (hash: Hex) => void): Promise<StoredLaunch> {
     return this.exclusive(async () => {
       const d = p.draft;
+      const w = this.vault.data.wallets.find((x) => x.address === p.dev);
+      if (!w) throw new Error('The dev wallet for this preview is no longer saved here');
+      const dev = privateKeyToAccount(w.key);
       const wallets = await Promise.all(
-        p.bundle.map(async (b) => ({ address: b.account.address, key: b.key, sig: await signController(b.account, this.dev.address, elysium.id) })),
+        p.bundle.map(async (b) => ({ address: b.account.address, key: b.key, sig: await signController(b.account, dev.address, elysium.id) })),
       );
       const launch: StoredLaunch = {
         id: crypto.randomUUID(),
@@ -159,13 +228,14 @@ export class Engine {
         eachBuy: d.eachBuy.toString(),
         createdAt: Date.now(),
         wallets,
+        dev: dev.address,
       };
       await this.vault.update((v) => v.launches.push(launch));
       const set = (patch: Partial<StoredLaunch>) => this.vault.update(() => Object.assign(launch, patch));
       try {
-        await ensureKitDeployed(this.dev);
-        const plan = this.plan(p.launchData, d, wallets.map((w) => w.address), p.minOuts, p.fee);
-        const hash = await sendAsKit(this.dev, encodeKitLaunch(plan));
+        await ensureKitDeployed(dev);
+        const plan = this.plan(dev.address, p.launchData, d, wallets.map((x) => x.address), p.minOuts, p.fee);
+        const hash = await sendAsKit(dev, encodeKitLaunch(plan));
         await set({ txHash: hash });
         onSent?.(hash);
         const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
@@ -179,7 +249,7 @@ export class Engine {
     });
   }
 
-  private plan(data: Hex, d: Draft, wallets: Address[], minOuts: bigint[], fee: bigint): LaunchPlan {
+  private plan(dev: Address, data: Hex, d: Draft, wallets: Address[], minOuts: bigint[], fee: bigint): LaunchPlan {
     return {
       factory: MAIN_LAUNCHPAD.factory,
       data,
@@ -188,7 +258,7 @@ export class Engine {
       wallets,
       amounts: wallets.map(() => d.eachBuy),
       minOuts,
-      feeTo: FEE_WALLET ?? this.dev.address,
+      feeTo: FEE_WALLET ?? dev,
       fee,
       deadline: deadlineIn(900),
     };
@@ -199,7 +269,7 @@ export class Engine {
   async state(l: StoredLaunch): Promise<LaunchState> {
     if (!l.token) return { holdings: [], totalPct: 0, sellAllQuote: null };
     const token = l.token;
-    const addrs = [this.dev.address, ...l.wallets.map((w) => w.address)];
+    const addrs = [l.dev!, ...l.wallets.map((w) => w.address)];
     const [supply, ...bals] = await Promise.all([
       client.readContract({ address: token, abi: erc20, functionName: 'totalSupply' }),
       ...addrs.map((a) => client.readContract({ address: token, abi: erc20, functionName: 'balanceOf', args: [a] })),
@@ -215,55 +285,60 @@ export class Engine {
   }
 
   async quoteSell(l: StoredLaunch, pct: number): Promise<bigint> {
+    const dev = l.dev!;
     const legs = await this.sellLegs(l, pct);
     if (!legs.length) return 0n;
-    const data = encodeSellAll(l.token!, MAIN_LAUNCHPAD.pool, legs, this.dev.address, 0n, deadlineIn(600));
-    return num(await this.simulate(data, l.wallets.map((w) => w.address)));
+    const data = encodeSellAll(l.token!, MAIN_LAUNCHPAD.pool, legs, dev, 0n, deadlineIn(600));
+    return num(await this.simulate(dev, data, l.wallets.map((w) => w.address)));
   }
 
   async sell(l: StoredLaunch, pct: number): Promise<{ hash: Hex; received: bigint }> {
     return this.exclusive(async () => {
+      const dev = this.devFor(l);
       const quote = await this.quoteSell(l, pct);
       if (quote === 0n) throw new Error('Nothing to sell');
       const legs = await this.sellLegs(l, pct);
       const active = l.wallets.filter((w) => legs.some((x) => x.wallet === w.address)).map((w) => privateKeyToAccount(w.key));
       const auths = await bundleAuthorizations(active);
-      const before = await this.balance();
-      const hash = await sendAsKit(this.dev, encodeSellAll(l.token!, MAIN_LAUNCHPAD.pool, legs, this.dev.address, minus(quote, SLIPPAGE_BPS), deadlineIn(600)), auths);
+      const before = await this.balance(dev.address);
+      const hash = await sendAsKit(dev, encodeSellAll(l.token!, MAIN_LAUNCHPAD.pool, legs, dev.address, minus(quote, SLIPPAGE_BPS), deadlineIn(600)), auths);
       const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
       if (r.status !== 'success') throw new Error('The sale did not go through. The price moved or the pool changed, and nothing was sold');
-      return { hash, received: (await this.balance()) - before + r.gasUsed * r.effectiveGasPrice };
+      return { hash, received: (await this.balance(dev.address)) - before + r.gasUsed * r.effectiveGasPrice };
     });
   }
 
-  /** Moves every bundle wallet's tokens and HYPE back to the dev wallet. */
+  /** Moves every bundle wallet's tokens and HYPE back to the dev wallet that launched. */
   async collect(l: StoredLaunch): Promise<Hex> {
     return this.exclusive(async () => {
+      const dev = this.devFor(l);
       const calls: { target: Address; value: bigint; data: Hex }[] = [];
       const used: PrivateKeyAccount[] = [];
       for (const w of l.wallets) {
         const [tok, hype] = await Promise.all([client.readContract({ address: l.token!, abi: erc20, functionName: 'balanceOf', args: [w.address] }), this.balance(w.address)]);
-        if (tok > 0n) calls.push({ target: w.address, value: 0n, data: encodeSweepFor(l.token!, 0n, this.dev.address, w.sig) });
-        if (hype > 0n) calls.push({ target: w.address, value: 0n, data: encodeSweepFor(zeroAddress, 0n, this.dev.address, w.sig) });
+        if (tok > 0n) calls.push({ target: w.address, value: 0n, data: encodeSweepFor(l.token!, 0n, dev.address, w.sig) });
+        if (hype > 0n) calls.push({ target: w.address, value: 0n, data: encodeSweepFor(zeroAddress, 0n, dev.address, w.sig) });
         if (tok > 0n || hype > 0n) used.push(privateKeyToAccount(w.key));
       }
       if (!calls.length) throw new Error('The bundle wallets are already empty');
-      const hash = await sendAsKit(this.dev, encodeExecute(calls), await bundleAuthorizations(used));
+      const hash = await sendAsKit(dev, encodeExecute(calls), await bundleAuthorizations(used));
       const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
       if (r.status !== 'success') throw new Error('Collecting failed. Nothing was moved');
       return hash;
     });
   }
 
+  /** Sends HYPE from the active dev wallet. */
   async withdraw(to: Address, amount: bigint | 'max'): Promise<Hex> {
     return this.exclusive(async () => {
+      const dev = this.dev;
       let value: bigint;
       if (amount === 'max') {
-        const [bal, fees] = await Promise.all([this.balance(), client.estimateFeesPerGas()]);
+        const [bal, fees] = await Promise.all([this.balance(dev.address), client.estimateFeesPerGas()]);
         value = bal - 60_000n * fees.maxFeePerGas!;
         if (value <= 0n) throw new Error('Not enough HYPE to cover gas');
       } else value = amount;
-      const hash = await walletFor(this.dev).sendTransaction({ to, value });
+      const hash = await walletFor(dev).sendTransaction({ to, value });
       await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
       return hash;
     });
@@ -272,7 +347,7 @@ export class Engine {
   // ---- helpers ----
 
   private async sellLegs(l: StoredLaunch, pct: number): Promise<SellLeg[]> {
-    const holders = [{ address: this.dev.address, sig: '0x' as Hex }, ...l.wallets.map((w) => ({ address: w.address, sig: w.sig }))];
+    const holders = [{ address: l.dev!, sig: '0x' as Hex }, ...l.wallets.map((w) => ({ address: w.address, sig: w.sig }))];
     const bals = await Promise.all(holders.map((h) => client.readContract({ address: l.token!, abi: erc20, functionName: 'balanceOf', args: [h.address] })));
     const legs: SellLeg[] = [];
     holders.forEach((h, i) => {
@@ -282,15 +357,15 @@ export class Engine {
     return legs;
   }
 
-  /** eth_call as the dev wallet with KitAccount code in place, like after EIP-7702. No money moves. */
-  private async simulate(data: Hex, alsoKit: Address[] = []): Promise<Hex> {
-    const bal = await this.balance();
+  /** eth_call as `dev` with KitAccount code in place, like after EIP-7702. No money moves. */
+  private async simulate(dev: Address, data: Hex, alsoKit: Address[] = []): Promise<Hex> {
+    const bal = await this.balance(dev);
     const r = await client.call({
-      account: this.dev.address,
-      to: this.dev.address,
+      account: dev,
+      to: dev,
       data,
       gas: 100_000_000n,
-      stateOverride: [{ address: this.dev.address, code: kitCode, balance: bal + BIG }, ...alsoKit.map((a) => ({ address: a, code: kitCode }))],
+      stateOverride: [{ address: dev, code: kitCode, balance: bal + BIG }, ...alsoKit.map((a) => ({ address: a, code: kitCode }))],
     });
     return r.data ?? '0x';
   }

@@ -1,7 +1,7 @@
-import { ArrowDownToLine, ArrowUpRight, Download, KeyRound, Layers, Lock, Plus, RefreshCw, Wallet } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpRight, Download, KeyRound, Layers, Link2, Lock, Plus, RefreshCw, Upload, Wallet } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isAddress, parseEther, type Address, type Hex } from 'viem';
-import { addressUrl, fundFromInjected, hasInjectedWallet, txUrl } from '../engine/chain';
+import { addressUrl, connectedAddress, fundFromInjected, hasInjectedWallet, txUrl } from '../engine/chain';
 import { Engine, MAX_WALLETS, feeFor, type Draft, type LaunchState, type Preview } from '../engine/engine';
 import { Vault, type StoredLaunch } from '../engine/vault';
 import { CopyText, Logo, RankList, blockFmt, hype, short } from './parts';
@@ -210,6 +210,14 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
   const [state, setState] = useState<'idle' | 'simulating' | 'launching'>('idle');
   const [err, setErr] = useState('');
   const [sentHash, setSentHash] = useState<Hex | null>(null);
+  const [source, setSource] = useState<'fresh' | 'mine'>('fresh');
+  const [picked, setPicked] = useState<Address[]>([]);
+  const mine = engine.wallets().filter((w) => w.address !== engine.dev.address);
+  const count = source === 'mine' ? picked.length : f.wallets;
+  const toggle = (a: Address) => {
+    setPreview(null);
+    setPicked((p) => (p.includes(a) ? p.filter((x) => x !== a) : p.length >= MAX_WALLETS ? p : [...p, a]));
+  };
   const set = (k: keyof typeof f, v: string | number) => {
     setF((o) => ({ ...o, [k]: v }));
     setPreview(null);
@@ -222,8 +230,9 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
     if (f.image && !/^(https:\/\/|ipfs:\/\/)\S+$/.test(f.image)) p.push('image link');
     if (!amountOk(f.devBuy)) p.push('dev buy');
     if (!amountOk(f.eachBuy) || Number(f.eachBuy) < 0.001) p.push('HYPE per wallet');
+    if (count < 1) p.push('bundle wallets');
     return p;
-  }, [f]);
+  }, [f, count]);
 
   const draft = (): Draft => ({
     name: f.name.trim(),
@@ -234,8 +243,9 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
     telegram: f.telegram.trim() || undefined,
     website: f.website.trim() || undefined,
     devBuy: parseEther(f.devBuy.trim()),
-    wallets: f.wallets,
+    wallets: count,
     eachBuy: parseEther(f.eachBuy.trim()),
+    useWallets: source === 'mine' ? picked : undefined,
   });
 
   const simulate = async () => {
@@ -265,7 +275,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
     }
   };
 
-  const spend = (amountOk(f.devBuy) ? Number(f.devBuy) : 0) + (amountOk(f.eachBuy) ? Number(f.eachBuy) : 0) * f.wallets;
+  const spend = (amountOk(f.devBuy) ? Number(f.devBuy) : 0) + (amountOk(f.eachBuy) ? Number(f.eachBuy) : 0) * count;
   const fee = (Number(feeFor(10n ** 18n)) / 1e18) * spend; // the fee rate, applied to the spend
 
   return (
@@ -337,13 +347,36 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
                 </span>
               </label>
             </div>
-            <label className="field">
+            <div className="field">
               <span>
-                Bundle wallets <span className="mono" style={{ color: 'var(--text)', marginLeft: 8 }}>{f.wallets}</span>
+                Bundle wallets <span className="mono" style={{ color: 'var(--text)', marginLeft: 8 }}>{count}</span>
               </span>
-              <input className="range" type="range" min={1} max={MAX_WALLETS} value={f.wallets} onChange={(e) => set('wallets', Number(e.target.value))} />
-              <small>Fresh wallets made for this launch, up to {MAX_WALLETS}. With your dev wallet that makes {f.wallets + 1} buying in the launch transaction</small>
-            </label>
+              <div className="segmented" role="tablist">
+                <button type="button" className={source === 'fresh' ? 'on' : ''} onClick={() => { setSource('fresh'); setPreview(null); }}>Fresh wallets</button>
+                <button type="button" className={source === 'mine' ? 'on' : ''} onClick={() => { setSource('mine'); setPreview(null); }}>My wallets</button>
+              </div>
+              {source === 'fresh' ? (
+                <>
+                  <input className="range" type="range" min={1} max={MAX_WALLETS} value={f.wallets} onChange={(e) => set('wallets', Number(e.target.value))} />
+                  <small>New wallets made for this launch, up to {MAX_WALLETS}. With your dev wallet that makes {count + 1} buying in the launch transaction</small>
+                </>
+              ) : mine.length === 0 ? (
+                <small>No other wallets yet. Import or make some on the Wallet page</small>
+              ) : (
+                <>
+                  <div className="pick-list">
+                    {mine.map((w) => (
+                      <label key={w.address} className="pick-row">
+                        <input type="checkbox" checked={picked.includes(w.address)} disabled={!picked.includes(w.address) && picked.length >= MAX_WALLETS} onChange={() => toggle(w.address)} />
+                        <span>{w.label}</span>
+                        <span className="mono muted">{short(w.address)}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <small>Pick up to {MAX_WALLETS}. Each buys from your dev wallet's HYPE, so they don't need funds of their own</small>
+                </>
+              )}
+            </div>
           </fieldset>
 
           <div className="form-total">
@@ -537,7 +570,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
   };
   const sell = (pct: number) => act(`sell${pct}`, async () => {
     const r = await engine.sell(l, pct);
-    return { text: `Sold ${pct}%. ${hype(r.received)} HYPE went to your dev wallet`, hash: r.hash };
+    return { text: `Sold ${pct}%. ${hype(r.received)} HYPE went to the dev wallet ${short(l.dev ?? "")}`, hash: r.hash };
   });
 
   return (
@@ -659,6 +692,20 @@ function WalletPage({ engine, balance, onChange }: { engine: Engine; balance: bi
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string; hash?: Hex } | null>(null);
   const [showKey, setShowKey] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [confirmExport, setConfirmExport] = useState(false);
+  const [balances, setBalances] = useState<Record<string, bigint>>({});
+  const dev = engine.dev.address;
+  const wallets = engine.wallets();
+
+  useEffect(() => {
+    let alive = true;
+    Promise.all(wallets.map((w) => engine.balance(w.address).then((b) => [w.address, b] as const, () => [w.address, -1n] as const))).then((rows) => alive && setBalances(Object.fromEntries(rows)));
+    return () => {
+      alive = false;
+    };
+  }, [engine, wallets.length, balance]);
 
   const run = async (name: string, fn: () => Promise<{ text: string; hash?: Hex }>) => {
     setBusy(name);
@@ -673,40 +720,102 @@ function WalletPage({ engine, balance, onChange }: { engine: Engine; balance: bi
     }
   };
 
+  const keysIn = (text: string) => [...new Set((text.match(/\b(0x)?[0-9a-fA-F]{64}\b/g) ?? []).map((k) => k.replace(/^0x/, '').toLowerCase()))];
+  const doImport = (text: string) =>
+    run('import', async () => {
+      const keys = keysIn(text);
+      if (!keys.length) throw new Error('No private keys found. Paste 64-character hex keys, one per line');
+      const added = await engine.importKeys(keys);
+      setImportText('');
+      setImporting(false);
+      return { text: added ? `Imported ${added} wallet${added === 1 ? '' : 's'}` : 'Those wallets are already here' };
+    });
+
   return (
     <div className="page">
-      <PageHead title="Wallet" sub="Your dev wallet on Elysium. It launches, buys and receives every sale" />
+      <PageHead title="Wallet" sub="The dev wallet launches, buys and receives every sale" />
       <div className="wallet-grid">
         <section className="card wallet-main">
-          <div className="secondary" style={{ fontSize: 13 }}>Balance</div>
+          <div className="secondary" style={{ fontSize: 13 }}>Dev wallet balance</div>
           <div className="mono" style={{ fontSize: 32, lineHeight: '36px' }}>
             {balance === null ? '…' : hype(balance)} <span className="muted" style={{ fontSize: 18 }}>HYPE</span>
           </div>
           <div className="addr-box">
-            <span className="mono" style={{ wordBreak: 'break-all' }}>{engine.dev.address}</span>
-            <CopyText text={engine.dev.address} label="Copy" />
+            <span className="mono" style={{ wordBreak: 'break-all' }}>{dev}</span>
+            <CopyText text={dev} label="Copy" />
           </div>
-          <p className="note">Send HYPE on Elysium (chain 99901) to this address, or top it up from your browser wallet below.</p>
-          <hr className="hairline" />
-          <h2>Top up from MetaMask or Rabby</h2>
+          <p className="note">Send HYPE on Elysium (chain 99901) to this address, or top it up from your browser wallet.</p>
           <div className="inline-form">
             <span className="input-suffix" style={{ flex: 1 }}>
               <input className="input mono" inputMode="decimal" value={fund} onChange={(e) => setFund(e.target.value)} />
               <em>HYPE</em>
             </span>
-            <button className="btn btn-primary" style={{ height: 40 }} disabled={!hasInjectedWallet() || !amountOk(fund) || !!busy} onClick={() => void run('fund', async () => ({ text: `Sent ${fund} HYPE to your dev wallet`, hash: await fundFromInjected(engine.dev.address, parseEther(fund)) }))}>
-              {busy === 'fund' ? 'Confirm in your wallet…' : 'Top up'}
+            <button className="btn btn-primary" style={{ height: 40 }} disabled={!hasInjectedWallet() || !amountOk(fund) || !!busy} onClick={() => void run('fund', async () => ({ text: `Sent ${fund} HYPE to your dev wallet`, hash: await fundFromInjected(dev, parseEther(fund)) }))}>
+              {busy === 'fund' ? 'Confirm in your wallet…' : 'Top up from browser wallet'}
             </button>
           </div>
           {!hasInjectedWallet() && <small className="muted">No browser wallet found. Send HYPE to the address above instead</small>}
+
+          <hr className="hairline" />
+          <div className="wallets-head">
+            <h2>Your wallets</h2>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="btn btn-secondary" disabled={!!busy} onClick={() => setImporting((v) => !v)}>
+                <Upload size={16} strokeWidth={1.5} /> Import
+              </button>
+              <button className="btn btn-secondary" disabled={!!busy} onClick={() => void run('new', async () => ({ text: `Made ${(await engine.newWallet()).label}` }))}>
+                <Plus size={16} strokeWidth={1.5} /> New
+              </button>
+            </div>
+          </div>
+          {importing && (
+            <div className="import-box">
+              <label className="field">
+                <span>Private keys, one per line</span>
+                <textarea className="input mono" style={{ height: 96 }} value={importText} spellCheck={false} autoComplete="off" onChange={(e) => setImportText(e.target.value)} placeholder="0x…" />
+                <small>Or pick a keys file, like one exported from Myrmidon. Keys are encrypted with your password and stay in this browser</small>
+              </label>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button className="btn btn-primary" disabled={!importText.trim() || !!busy} onClick={() => void doImport(importText)}>
+                  Import {keysIn(importText).length || ''} {keysIn(importText).length === 1 ? 'wallet' : 'wallets'}
+                </button>
+                <label className="btn btn-secondary" style={{ cursor: 'pointer' }}>
+                  Choose file
+                  <input type="file" accept=".txt,.csv,.json,text/plain" style={{ display: 'none' }} onChange={async (e) => { const t = await e.target.files?.[0]?.text(); if (t) void doImport(t); e.target.value = ''; }} />
+                </label>
+              </div>
+            </div>
+          )}
+          <div className="wallet-list">
+            {wallets.map((w) => (
+              <div key={w.address} className={`wallet-row${w.address === dev ? ' is-dev' : ''}`}>
+                <span className="wallet-label">{w.label}</span>
+                <a className="mono secondary" href={addressUrl(w.address)} target="_blank" rel="noreferrer">{short(w.address)}</a>
+                <span className="mono num" style={{ textAlign: 'right' }}>{balances[w.address] === undefined ? '…' : balances[w.address]! < 0n ? '–' : hype(balances[w.address]!)}</span>
+                {w.address === dev ? (
+                  <span className="dev-tag">Dev wallet</span>
+                ) : (
+                  <button className="btn btn-ghost" style={{ height: 28 }} disabled={!!busy} onClick={() => void run('setdev', async () => { await engine.setDev(w.address); return { text: `${w.label} is now your dev wallet` }; })}>
+                    Use as dev
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          <p className="note">Any wallet here can be the dev wallet that launches, or a bundle wallet in a launch. Launching points a dev wallet at the Myrmidon contract through EIP-7702. It keeps working as a normal wallet everywhere else.</p>
         </section>
 
         <section className="card wallet-side">
-          <h2>Withdraw</h2>
+          <h2>Withdraw from dev wallet</h2>
           <label className="field">
             <span>To address</span>
             <input className="input mono" value={to} placeholder="0x…" onChange={(e) => setTo(e.target.value.trim())} />
           </label>
+          {hasInjectedWallet() && (
+            <button className="btn btn-ghost" style={{ justifyContent: 'flex-start', marginTop: -8 }} onClick={() => void connectedAddress().then(setTo, (e) => setMsg({ ok: false, text: errText(e) }))}>
+              <Link2 size={16} strokeWidth={1.5} /> Use my browser wallet
+            </button>
+          )}
           <label className="field">
             <span>Amount</span>
             <span className="input-suffix">
@@ -721,12 +830,28 @@ function WalletPage({ engine, balance, onChange }: { engine: Engine; balance: bi
           >
             {busy === 'withdraw' ? 'Sending…' : amt === '' ? 'Withdraw everything' : `Withdraw ${amt} HYPE`}
           </button>
+
           <hr className="hairline" />
-          <h2>Backup</h2>
-          <p className="note">The file holds every wallet, encrypted with your password. Download it again after each launch.</p>
+          <h2>Backup and export</h2>
+          <p className="note">The backup file holds every wallet, encrypted with your password. Download it again after each launch.</p>
           <button className="btn btn-secondary" onClick={() => download(engine.vault.backupBlob(), `myrmidon-backup-${new Date().toISOString().slice(0, 10)}.json`)}>
             <Download size={16} strokeWidth={1.5} /> Download backup
           </button>
+          {!confirmExport ? (
+            <button className="btn btn-secondary" onClick={() => setConfirmExport(true)}>
+              <KeyRound size={16} strokeWidth={1.5} /> Export all keys
+            </button>
+          ) : (
+            <div className="import-box">
+              <p className="note" style={{ margin: 0 }}>This saves every private key unencrypted: your wallets and every launch's bundle wallets. Anyone who gets the file controls them.</p>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="btn btn-danger" onClick={() => { download(new Blob([engine.exportKeysText()], { type: 'text/plain' }), `myrmidon-keys-${new Date().toISOString().slice(0, 10)}.txt`); setConfirmExport(false); }}>
+                  Download keys file
+                </button>
+                <button className="btn btn-ghost" onClick={() => setConfirmExport(false)}>Cancel</button>
+              </div>
+            </div>
+          )}
           <button className="btn btn-ghost" style={{ justifyContent: 'flex-start' }} onClick={() => setShowKey((v) => !v)}>
             <KeyRound size={16} strokeWidth={1.5} /> {showKey ? 'Hide dev key' : 'Show dev key'}
           </button>

@@ -1,6 +1,9 @@
 // Keys live only in this browser, encrypted with the user's password (PBKDF2 + AES-GCM).
 // The same encrypted file is what "Download backup" saves.
 import type { Address, Hex } from 'viem';
+import { privateKeyToAddress } from 'viem/accounts';
+
+const addr = (key: Hex) => privateKeyToAddress(key);
 
 export type LaunchStatus = 'pending' | 'live' | 'failed';
 
@@ -23,11 +26,30 @@ export interface StoredLaunch {
   eachBuy: string;
   createdAt: number;
   wallets: BundleWallet[];
+  dev?: Address; // the dev wallet that launched it (older launches: the first wallet)
+}
+
+/** A wallet the user keeps here: made by Myrmidon or imported by private key. */
+export interface SavedWallet {
+  address: Address;
+  key: Hex;
+  label: string;
+  imported: boolean;
+  createdAt: number;
 }
 
 export interface VaultData {
-  dev: Hex;
+  dev: Hex; // key of the active dev wallet
+  wallets: SavedWallet[];
   launches: StoredLaunch[];
+}
+
+/** Fills in fields that older vaults don't have. */
+function migrate(d: VaultData, devAddress: (key: Hex) => Address): VaultData {
+  if (!d.wallets) d.wallets = [{ address: devAddress(d.dev), key: d.dev, label: 'Wallet 1', imported: false, createdAt: Date.now() }];
+  for (const l of d.launches) l.dev ??= d.wallets[0]!.address;
+  for (const w of d.wallets) if (w.label === 'Dev wallet') w.label = 'Wallet 1';
+  return d;
 }
 
 interface Sealed {
@@ -75,7 +97,7 @@ export class Vault {
 
   static async create(password: string, dev: Hex): Promise<Vault> {
     const salt = crypto.getRandomValues(new Uint8Array(16));
-    const v = new Vault({ dev, launches: [] }, await deriveKey(password, salt), salt);
+    const v = new Vault(migrate({ dev, launches: [] } as unknown as VaultData, addr), await deriveKey(password, salt), salt);
     await v.save();
     return v;
   }
@@ -98,7 +120,7 @@ export class Vault {
     } catch {
       throw new Error('Wrong password');
     }
-    const v = new Vault(JSON.parse(new TextDecoder().decode(plain)) as VaultData, key, salt);
+    const v = new Vault(migrate(JSON.parse(new TextDecoder().decode(plain)) as VaultData, addr), key, salt);
     if (raw) await v.save(); // restoring from a backup file
     return v;
   }

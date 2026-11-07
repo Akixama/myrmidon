@@ -82,6 +82,15 @@ declare global {
 
 export const hasInjectedWallet = () => typeof window !== 'undefined' && !!window.ethereum;
 
+/** The account selected in the user's browser wallet (asks to connect if needed). */
+export async function connectedAddress(): Promise<Address> {
+  const eth = window.ethereum;
+  if (!eth) throw new Error('No browser wallet found');
+  const [a] = await createWalletClient({ chain: elysium, transport: custom(eth) }).requestAddresses();
+  if (!a) throw new Error('No account selected');
+  return a;
+}
+
 export async function fundFromInjected(to: Address, value: bigint): Promise<Hex> {
   const eth = window.ethereum;
   if (!eth) throw new Error('No browser wallet found');
