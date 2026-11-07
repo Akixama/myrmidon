@@ -26,9 +26,10 @@ const erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'f
 const initializeEvent = parseAbiItem('event Initialize(bytes32 indexed id, address indexed currency0, address indexed currency1, uint24 fee, int24 tickSpacing, address hooks, uint160 sqrtPriceX96, int24 tick)');
 
 const FEE_WALLET = import.meta.env.VITE_FEE_WALLET ? getAddress(import.meta.env.VITE_FEE_WALLET as string) : undefined;
-const FEE_BPS = BigInt(import.meta.env.VITE_FEE_BPS ?? 100);
+const FEE_BPS = BigInt(import.meta.env.VITE_FEE_BPS ?? 200);
 export const SLIPPAGE_BPS = 500;
-export const MAX_WALLETS = 20;
+// Bundle wallets per launch. With the dev wallet that makes 10 in total.
+export const MAX_WALLETS = 9;
 const BIG = parseEther('1000000');
 
 export interface Draft extends TokenInfo {
@@ -99,6 +100,7 @@ export class Engine {
   // ---- launch ----
 
   async preview(d: Draft): Promise<Preview> {
+    if (!Number.isInteger(d.wallets) || d.wallets < 1 || d.wallets > MAX_WALLETS) throw new Error(`Use 1 to ${MAX_WALLETS} bundle wallets`);
     const bundle = Array.from({ length: d.wallets }, () => {
       const key = generatePrivateKey();
       return { key, account: privateKeyToAccount(key) };

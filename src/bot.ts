@@ -39,7 +39,7 @@ const PROMPTS: Record<Step, string> = {
   telegram: '<b>Telegram link?</b>',
   website: '<b>Website?</b>',
   devBuy: '<b>Dev buy</b>\nHow much HYPE should your dev wallet buy at launch?',
-  wallets: `<b>How many bundle wallets?</b> (1 to ${config.MAX_WALLETS})\nEach is a fresh wallet that buys in the launch transaction.`,
+  wallets: `<b>How many bundle wallets?</b> (1 to ${config.MAX_WALLETS})\nEach is a fresh wallet that buys in the launch transaction. With your dev wallet that makes up to 10.`,
   eachBuy: '<b>HYPE per bundle wallet?</b>',
   withdrawTo: '<b>Withdraw HYPE</b>\nSend the Elysium address to send to.',
   withdrawAmount: '<b>How much HYPE?</b> Send a number, or tap Max.',
@@ -48,7 +48,7 @@ const PROMPTS: Record<Step, string> = {
 const SKIPPABLE: Step[] = ['image', 'description', 'x', 'telegram', 'website'];
 const PRESETS: Partial<Record<Step, string[]>> = {
   devBuy: ['0', '0.5', '1', '2', '5'],
-  wallets: ['3', '5', '10', '15', '20'],
+  wallets: ['2', '3', '5', '7', '9'],
   eachBuy: ['0.1', '0.25', '0.5', '1', '2'],
 };
 const ORDER: Step[] = ['name', 'symbol', 'image', 'description', 'x', 'telegram', 'website', 'devBuy', 'wallets', 'eachBuy'];

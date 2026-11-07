@@ -205,7 +205,7 @@ function PageHead({ title, sub, right }: { title: string; sub?: ReactNode; right
 const amountOk = (s: string) => /^\d*\.?\d+$/.test(s.trim());
 
 function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; balance: bigint | null; onLaunched: (id: string) => void; goWallet: () => void }) {
-  const [f, setF] = useState({ name: '', symbol: '', image: '', description: '', x: '', telegram: '', website: '', devBuy: '0.5', wallets: 10, eachBuy: '0.2' });
+  const [f, setF] = useState({ name: '', symbol: '', image: '', description: '', x: '', telegram: '', website: '', devBuy: '0.5', wallets: 5, eachBuy: '0.2' });
   const [preview, setPreview] = useState<Preview | null>(null);
   const [state, setState] = useState<'idle' | 'simulating' | 'launching'>('idle');
   const [err, setErr] = useState('');
@@ -342,7 +342,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
                 Bundle wallets <span className="mono" style={{ color: 'var(--text)', marginLeft: 8 }}>{f.wallets}</span>
               </span>
               <input className="range" type="range" min={1} max={MAX_WALLETS} value={f.wallets} onChange={(e) => set('wallets', Number(e.target.value))} />
-              <small>Fresh wallets made for this launch. Each buys in the launch transaction</small>
+              <small>Fresh wallets made for this launch, up to {MAX_WALLETS}. With your dev wallet that makes {f.wallets + 1} buying in the launch transaction</small>
             </label>
           </fieldset>
 

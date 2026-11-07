@@ -108,6 +108,7 @@ export class Kit {
 
   /** Simulates the launch on live mainnet state (no money spent) and shows what each wallet would get. */
   async preview(telegramId: bigint, d: Draft): Promise<Preview> {
+    if (!Number.isInteger(d.wallets) || d.wallets < 1 || d.wallets > config.MAX_WALLETS) throw new Error(`Use 1 to ${config.MAX_WALLETS} bundle wallets`);
     const dev = await this.devWallet(telegramId);
     const bundle = Array.from({ length: d.wallets }, () => newAccount());
     const spend = d.devBuy + d.eachBuy * BigInt(d.wallets);
