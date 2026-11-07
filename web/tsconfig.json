@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["vite/client"],
+    "baseUrl": ".",
+    "paths": { "@core/*": ["../src/*"], "viem": ["./node_modules/viem"], "viem/*": ["./node_modules/viem/*"] }
+  },
+  "include": ["src", "../src/kit.ts", "../src/launchpad.ts", "../src/deploy.ts"]
+}

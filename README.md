@@ -1,6 +1,6 @@
 # Myrmidon
 
-Myrmidon launches a token on Elysium's busiest launchpad and buys from many fresh wallets in the same transaction, so nobody can buy in between. Later it sells from every wallet at once, or moves everything back to the dev wallet.
+A website (and later a Telegram bot) for Elysium. Myrmidon launches a token on Elysium's busiest launchpad and buys from many fresh wallets in the same transaction, so nobody can buy in between. Later it sells from every wallet at once, or moves everything back to the dev wallet.
 
 ## How it works
 
@@ -11,6 +11,26 @@ Myrmidon launches a token on Elysium's busiest launchpad and buys from many fres
 - KitAccount lives at a fixed CREATE2 address (`0x7073…D3Ef`). The bot deploys it with the first user's launch if it isn't there yet.
 
 Launchpad: factory `0x38d3…cd15`, pool manager `0xe2e1…23f1`, hook `0x6b12…f8EC`, universal router `0x1b34…3c1a`. These were read from real launches on 7 Nov 2026; see `src/launchpad.ts`.
+
+## Website (web/)
+
+The main product. A static site, so there's no server or database:
+
+- Keys are made in the browser and encrypted with the user's password (PBKDF2 + AES-GCM) in localStorage. **Download backup** saves the same encrypted file, and the app can restore from it.
+- Users fund the dev wallet by sending HYPE to it, or with one click from MetaMask or Rabby.
+- It uses the same engine as the bot: ,  and , imported as .
+- Settings (all optional, at build time): ,  (default 50), , .
+
+\
+> myrmidon-web@0.1.0 build
+> tsc --noEmit && vite build
+
+error TS2688: Cannot find type definition file for 'vite/client'.
+  The file is in the program because:
+    Entry point of type library 'vite/client' specified in compilerOptions
+To try the site against a local mainnet fork, run , then start the site with . Checked 7 Nov 2026: launch with 10 wallets, sell 50%, collect, sell 100%, and lock/unlock all worked from the UI.
+
+## Telegram bot (src/)
 
 ## Run it
 

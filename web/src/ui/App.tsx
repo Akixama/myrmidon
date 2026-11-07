@@ -1,0 +1,751 @@
+import { ArrowDownToLine, ArrowUpRight, Download, KeyRound, Layers, Lock, Plus, RefreshCw, Wallet } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { isAddress, parseEther, type Address, type Hex } from 'viem';
+import { addressUrl, fundFromInjected, hasInjectedWallet, txUrl } from '../engine/chain';
+import { Engine, MAX_WALLETS, feeFor, type Draft, type LaunchState, type Preview } from '../engine/engine';
+import { Vault, type StoredLaunch } from '../engine/vault';
+import { CopyText, Logo, RankList, blockFmt, hype, short } from './parts';
+
+type Page = { name: 'new' } | { name: 'launches' } | { name: 'launch'; id: string } | { name: 'wallet' };
+
+const errText = (e: unknown) => {
+  const x = e as { shortMessage?: string; message?: string };
+  const m = x?.shortMessage ?? x?.message ?? String(e);
+  if (/insufficient funds/i.test(m)) return 'Not enough HYPE in the dev wallet for this plus gas';
+  if (/price moved/i.test(m)) return 'The price moved more than 5%. Nothing was sold';
+  if (/User rejected|denied/i.test(m)) return 'Cancelled in your wallet';
+  return m.split('\n')[0]!.replace(/\.$/, '');
+};
+
+function download(blob: Blob, name: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ---------------------------------------------------------------------------
+// Entry: create, restore or unlock the browser vault
+// ---------------------------------------------------------------------------
+
+export function AppRoot() {
+  const [engine, setEngine] = useState<Engine | null>(null);
+  if (!engine) return <Gate onReady={setEngine} />;
+  return <Shell engine={engine} onLock={() => setEngine(null)} />;
+}
+
+function Gate({ onReady }: { onReady: (e: Engine) => void }) {
+  const exists = Vault.exists();
+  const [mode, setMode] = useState<'unlock' | 'create' | 'restore'>(exists ? 'unlock' : 'create');
+  const [pw, setPw] = useState('');
+  const [pw2, setPw2] = useState('');
+  const [file, setFile] = useState<string | null>(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    setErr('');
+    setBusy(true);
+    try {
+      if (mode === 'create') {
+        if (pw.length < 8) throw new Error('Use at least 8 characters');
+        if (pw !== pw2) throw new Error("The passwords don't match");
+        onReady(new Engine(await Vault.create(pw, Engine.newDevKey())));
+      } else if (mode === 'restore') {
+        if (!file) throw new Error('Choose your backup file');
+        onReady(new Engine(await Vault.unlock(pw, file)));
+      } else onReady(new Engine(await Vault.unlock(pw)));
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const title = mode === 'create' ? 'Create your dev wallet' : mode === 'restore' ? 'Restore from backup' : 'Unlock Myrmidon';
+  return (
+    <div className="gate">
+      <a href="#/" className="gate-logo">
+        <Logo />
+      </a>
+      <form
+        className="card gate-card rise"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <h1>{title}</h1>
+        <p className="note">
+          {mode === 'create'
+            ? 'Your dev wallet and every bundle wallet are made here and encrypted with this password. They never leave this browser.'
+            : mode === 'restore'
+              ? 'Pick the backup file you downloaded and enter the password you set when you made it.'
+              : 'Enter your password to open your wallets.'}
+        </p>
+        {mode === 'restore' && (
+          <label className="field">
+            <span>Backup file</span>
+            <input className="input" type="file" accept=".json,application/json" style={{ paddingTop: 8 }} onChange={async (e) => setFile((await e.target.files?.[0]?.text()) ?? null)} />
+          </label>
+        )}
+        <label className="field">
+          <span>Password</span>
+          <input className="input" type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} autoComplete={mode === 'create' ? 'new-password' : 'current-password'} />
+        </label>
+        {mode === 'create' && (
+          <label className="field">
+            <span>Repeat password</span>
+            <input className="input" type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} autoComplete="new-password" />
+            <small>There is no reset. Without this password and your backup file, the wallets are gone</small>
+          </label>
+        )}
+        {err && <div className="error">{err}</div>}
+        <button className="btn btn-primary btn-lg" disabled={busy}>
+          {busy ? 'Working…' : mode === 'create' ? 'Create wallet' : mode === 'restore' ? 'Restore' : 'Unlock'}
+        </button>
+        <div className="gate-alt">
+          {mode !== 'restore' && (
+            <button type="button" className="btn btn-ghost" onClick={() => setMode('restore')}>
+              Restore from a backup file
+            </button>
+          )}
+          {mode === 'restore' && (
+            <button type="button" className="btn btn-ghost" onClick={() => setMode(exists ? 'unlock' : 'create')}>
+              Back
+            </button>
+          )}
+        </div>
+      </form>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Shell
+// ---------------------------------------------------------------------------
+
+function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
+  const [page, setPage] = useState<Page>(() => (engine.launches().length ? { name: 'launches' } : { name: 'new' }));
+  const [balance, setBalance] = useState<bigint | null>(null);
+  const [, bump] = useState(0);
+  const refresh = useCallback(() => {
+    engine.balance().then(setBalance, () => {});
+    bump((x) => x + 1);
+  }, [engine]);
+  useEffect(() => {
+    refresh();
+    const t = setInterval(refresh, 15_000);
+    return () => clearInterval(t);
+  }, [refresh]);
+
+  const count = engine.launches().length;
+  const nav: { key: Page['name']; label: string; icon: ReactNode; meta?: string }[] = [
+    { key: 'new', label: 'New launch', icon: <Plus size={16} strokeWidth={1.5} /> },
+    { key: 'launches', label: 'Launches', icon: <Layers size={16} strokeWidth={1.5} />, meta: count ? String(count) : undefined },
+    { key: 'wallet', label: 'Wallet', icon: <Wallet size={16} strokeWidth={1.5} /> },
+  ];
+  const active = page.name === 'launch' ? 'launches' : page.name;
+
+  return (
+    <div className="shell">
+      <aside className="sidebar">
+        <a href="#/" className="side-logo">
+          <Logo />
+        </a>
+        <nav className="side-nav">
+          {nav.map((n) => (
+            <button key={n.key} className={`side-row${active === n.key ? ' active' : ''}`} onClick={() => setPage({ name: n.key } as Page)}>
+              {n.icon}
+              <span>{n.label}</span>
+              {n.meta && <span className="mono muted side-meta">{n.meta}</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="side-foot">
+          <div className="secondary" style={{ fontSize: 13 }}>
+            Dev wallet
+          </div>
+          <CopyText text={engine.dev.address} />
+          <div className="mono" style={{ fontSize: 15, padding: '0 8px' }}>
+            {balance === null ? '…' : hype(balance)} <span className="muted">HYPE</span>
+          </div>
+          <button className="btn btn-ghost" style={{ justifyContent: 'flex-start' }} onClick={onLock}>
+            <Lock size={16} strokeWidth={1.5} /> Lock
+          </button>
+        </div>
+      </aside>
+      <main className="main">
+        {page.name === 'new' && <NewLaunch engine={engine} balance={balance} onLaunched={(id) => (refresh(), setPage({ name: 'launch', id }))} goWallet={() => setPage({ name: 'wallet' })} />}
+        {page.name === 'launches' && <Launches engine={engine} open={(id) => setPage({ name: 'launch', id })} newLaunch={() => setPage({ name: 'new' })} />}
+        {page.name === 'launch' && <LaunchDetail engine={engine} id={page.id} onChange={refresh} back={() => setPage({ name: 'launches' })} />}
+        {page.name === 'wallet' && <WalletPage engine={engine} balance={balance} onChange={refresh} />}
+      </main>
+    </div>
+  );
+}
+
+function PageHead({ title, sub, right }: { title: string; sub?: ReactNode; right?: ReactNode }) {
+  return (
+    <div className="page-head">
+      <div>
+        <h1>{title}</h1>
+        {sub && <div className="secondary" style={{ marginTop: 4 }}>{sub}</div>}
+      </div>
+      {right}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// New launch
+// ---------------------------------------------------------------------------
+
+const amountOk = (s: string) => /^\d*\.?\d+$/.test(s.trim());
+
+function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; balance: bigint | null; onLaunched: (id: string) => void; goWallet: () => void }) {
+  const [f, setF] = useState({ name: '', symbol: '', image: '', description: '', x: '', telegram: '', website: '', devBuy: '0.5', wallets: 10, eachBuy: '0.2' });
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [state, setState] = useState<'idle' | 'simulating' | 'launching'>('idle');
+  const [err, setErr] = useState('');
+  const [sentHash, setSentHash] = useState<Hex | null>(null);
+  const set = (k: keyof typeof f, v: string | number) => {
+    setF((o) => ({ ...o, [k]: v }));
+    setPreview(null);
+  };
+
+  const problems = useMemo(() => {
+    const p: string[] = [];
+    if (!f.name.trim()) p.push('name');
+    if (!/^[A-Z0-9]{2,10}$/.test(f.symbol)) p.push('ticker');
+    if (f.image && !/^(https:\/\/|ipfs:\/\/)\S+$/.test(f.image)) p.push('image link');
+    if (!amountOk(f.devBuy)) p.push('dev buy');
+    if (!amountOk(f.eachBuy) || Number(f.eachBuy) < 0.001) p.push('HYPE per wallet');
+    return p;
+  }, [f]);
+
+  const draft = (): Draft => ({
+    name: f.name.trim(),
+    symbol: f.symbol,
+    image: f.image.trim(),
+    description: f.description.trim(),
+    x: f.x.trim() || undefined,
+    telegram: f.telegram.trim() || undefined,
+    website: f.website.trim() || undefined,
+    devBuy: parseEther(f.devBuy.trim()),
+    wallets: f.wallets,
+    eachBuy: parseEther(f.eachBuy.trim()),
+  });
+
+  const simulate = async () => {
+    setErr('');
+    setState('simulating');
+    try {
+      setPreview(await engine.preview(draft()));
+    } catch (e) {
+      setErr(`Couldn't simulate this launch: ${errText(e)}`);
+    } finally {
+      setState('idle');
+    }
+  };
+
+  const launch = async () => {
+    if (!preview) return;
+    setErr('');
+    setState('launching');
+    try {
+      const l = await engine.launchToken(preview, setSentHash);
+      if (l.status === 'failed') setErr('The launch transaction reverted. Your HYPE was not spent, only gas');
+      onLaunched(l.id);
+    } catch (e) {
+      setErr(`Launch failed: ${errText(e)}`);
+      setState('idle');
+      setPreview(null);
+    }
+  };
+
+  const spend = (amountOk(f.devBuy) ? Number(f.devBuy) : 0) + (amountOk(f.eachBuy) ? Number(f.eachBuy) : 0) * f.wallets;
+  const fee = (Number(feeFor(10n ** 18n)) / 1e18) * spend; // the fee rate, applied to the spend
+
+  return (
+    <div className="page">
+      <PageHead title="New launch" sub="Elysium v4 launchpad, the one most tokens launch on" />
+      <div className="launch-grid">
+        <form
+          className="launch-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void simulate();
+          }}
+        >
+          <fieldset>
+            <legend>Token</legend>
+            <div className="row-2">
+              <label className="field">
+                <span>Name</span>
+                <input className="input" value={f.name} maxLength={32} placeholder="Elysium Frog" onChange={(e) => set('name', e.target.value)} />
+              </label>
+              <label className="field">
+                <span>Ticker</span>
+                <input className="input mono" value={f.symbol} maxLength={10} placeholder="EFROG" onChange={(e) => set('symbol', e.target.value.replace(/^\$/, '').toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
+              </label>
+            </div>
+            <label className="field">
+              <span>Image link</span>
+              <input className="input" value={f.image} placeholder="https://… or ipfs://…" onChange={(e) => set('image', e.target.value)} />
+            </label>
+            <label className="field">
+              <span>Description</span>
+              <textarea className="input" value={f.description} maxLength={280} onChange={(e) => set('description', e.target.value)} />
+            </label>
+          </fieldset>
+
+          <fieldset>
+            <legend>Links</legend>
+            <div className="row-3">
+              <label className="field">
+                <span>X</span>
+                <input className="input" value={f.x} placeholder="https://x.com/…" onChange={(e) => set('x', e.target.value)} />
+              </label>
+              <label className="field">
+                <span>Telegram</span>
+                <input className="input" value={f.telegram} placeholder="https://t.me/…" onChange={(e) => set('telegram', e.target.value)} />
+              </label>
+              <label className="field">
+                <span>Website</span>
+                <input className="input" value={f.website} placeholder="https://…" onChange={(e) => set('website', e.target.value)} />
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>Buys</legend>
+            <div className="row-2">
+              <label className="field">
+                <span>Dev buy</span>
+                <span className="input-suffix">
+                  <input className="input mono" inputMode="decimal" value={f.devBuy} onChange={(e) => set('devBuy', e.target.value)} />
+                  <em>HYPE</em>
+                </span>
+              </label>
+              <label className="field">
+                <span>Per wallet</span>
+                <span className="input-suffix">
+                  <input className="input mono" inputMode="decimal" value={f.eachBuy} onChange={(e) => set('eachBuy', e.target.value)} />
+                  <em>HYPE</em>
+                </span>
+              </label>
+            </div>
+            <label className="field">
+              <span>
+                Bundle wallets <span className="mono" style={{ color: 'var(--text)', marginLeft: 8 }}>{f.wallets}</span>
+              </span>
+              <input className="range" type="range" min={1} max={MAX_WALLETS} value={f.wallets} onChange={(e) => set('wallets', Number(e.target.value))} />
+              <small>Fresh wallets made for this launch. Each buys in the launch transaction</small>
+            </label>
+          </fieldset>
+
+          <div className="form-total">
+            <div className="secondary">Spend</div>
+            <div className="mono">
+              {spend.toLocaleString('en-US', { maximumFractionDigits: 4 })} HYPE{fee > 0 && <span className="muted"> + {fee.toLocaleString('en-US', { maximumFractionDigits: 4 })} fee</span>}
+            </div>
+          </div>
+          <button className="btn btn-secondary btn-lg" disabled={problems.length > 0 || state !== 'idle'}>
+            <RefreshCw size={16} strokeWidth={1.5} /> {state === 'simulating' ? 'Simulating on mainnet…' : preview ? 'Simulate again' : 'Simulate launch'}
+          </button>
+          {problems.length > 0 && <div className="muted" style={{ fontSize: 13 }}>Still needed: {problems.join(', ')}</div>}
+        </form>
+
+        <section className="card preview">
+          {!preview ? (
+            <div className="preview-empty">
+              <div className="secondary">Preview</div>
+              <p className="note" style={{ maxWidth: 320 }}>
+                Simulate to see the exact share of supply the dev wallet and each bundle wallet will get. Nothing is sent and no HYPE moves.
+              </p>
+              {balance !== null && balance === 0n && (
+                <button className="btn btn-secondary" onClick={goWallet}>
+                  Fund your dev wallet first
+                </button>
+              )}
+            </div>
+          ) : (
+            <PreviewBody p={preview} dev={engine.dev.address} />
+          )}
+          {err && <div className="error" style={{ marginTop: 16 }}>{err}</div>}
+          {preview && (
+            <div className="preview-actions">
+              {preview.enough ? (
+                <button className="btn btn-clay btn-lg" onClick={() => void launch()} disabled={state !== 'idle'}>
+                  {state === 'launching' ? (sentHash ? 'Waiting for the block…' : 'Signing…') : `Launch $${preview.draft.symbol}`}
+                </button>
+              ) : (
+                <>
+                  <div className="error">Not enough HYPE. Add {hype(preview.spend + preview.fee + preview.gasCost - preview.balance)} more to your dev wallet</div>
+                  <button className="btn btn-secondary" onClick={goWallet}>
+                    Fund wallet
+                  </button>
+                </>
+              )}
+              {sentHash && (
+                <a className="btn btn-ghost" href={txUrl(sentHash)} target="_blank" rel="noreferrer">
+                  Transaction <ArrowUpRight size={14} strokeWidth={1.5} />
+                </a>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function PreviewBody({ p, dev }: { p: Preview; dev: Address }) {
+  const d = p.draft;
+  const rows = [{ label: 'Dev', address: dev as string, pct: p.devPct }, ...p.walletPct.map((pct, i) => ({ label: `W${i + 1}`, address: p.bundle[i]!.account.address, pct }))];
+  return (
+    <>
+      <div className="preview-head">
+        <div style={{ display: 'flex', gap: 12, alignItems: 'center', minWidth: 0 }}>
+          {d.image && <img className="token-img" src={d.image.replace(/^ipfs:\/\//, 'https://ipfs.io/ipfs/')} alt="" />}
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 22, lineHeight: '28px', fontWeight: 500 }}>${d.symbol}</div>
+            <div className="secondary" style={{ fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {d.name}
+            </div>
+          </div>
+        </div>
+        <div style={{ textAlign: 'right' }}>
+          <div className="secondary" style={{ fontSize: 13 }}>
+            You hold
+          </div>
+          <div className="mono clay" style={{ fontSize: 28, lineHeight: '32px' }}>
+            {p.totalPct.toFixed(2)}%
+          </div>
+        </div>
+      </div>
+      <RankList rows={rows.map((r) => ({ ...r, pct: r.pct }))} block={blockFmt(p.block)} />
+      <dl className="costs">
+        <div>
+          <dt>Buys</dt>
+          <dd className="mono">{hype(p.spend)} HYPE</dd>
+        </div>
+        {p.fee > 0n && (
+          <div>
+            <dt>Myrmidon fee</dt>
+            <dd className="mono">{hype(p.fee)} HYPE</dd>
+          </div>
+        )}
+        <div>
+          <dt>Gas, at most</dt>
+          <dd className="mono">{hype(p.gasCost)} HYPE</dd>
+        </div>
+        <div className="costs-total">
+          <dt>Total</dt>
+          <dd className="mono">{hype(p.spend + p.fee + p.gasCost)} HYPE</dd>
+        </div>
+        <div>
+          <dt>Dev wallet balance</dt>
+          <dd className="mono">{hype(p.balance)} HYPE</dd>
+        </div>
+      </dl>
+      <p className="stamp" style={{ marginTop: 12 }}>
+        Simulated at blk {blockFmt(p.block)}. Token address {short(p.token)}. Each buy has a 5% floor
+      </p>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Launches
+// ---------------------------------------------------------------------------
+
+function Launches({ engine, open, newLaunch }: { engine: Engine; open: (id: string) => void; newLaunch: () => void }) {
+  const ls = engine.launches();
+  return (
+    <div className="page">
+      <PageHead title="Launches" sub={ls.length ? `${ls.length} in this browser` : undefined} right={<button className="btn btn-primary" onClick={newLaunch}><Plus size={16} strokeWidth={1.5} /> New launch</button>} />
+      {ls.length === 0 ? (
+        <div className="card empty">
+          <p className="note">No launches yet. Your launches and their wallets show up here.</p>
+        </div>
+      ) : (
+        <div className="card table">
+          <div className="table-row table-headrow">
+            <span>Token</span>
+            <span>Wallets</span>
+            <span>Status</span>
+            <span>Block</span>
+            <span>Date</span>
+          </div>
+          {ls.map((l) => (
+            <button key={l.id} className="table-row" onClick={() => open(l.id)}>
+              <span>
+                <b style={{ fontWeight: 500 }}>${l.symbol}</b> <span className="secondary">{l.name}</span>
+              </span>
+              <span className="mono">{l.wallets.length + 1}</span>
+              <span className={`status status-${l.status}`}>{l.status === 'live' ? 'Live' : l.status === 'pending' ? 'Pending' : 'Failed'}</span>
+              <span className="stamp">{l.block ? `blk ${blockFmt(l.block)}` : ''}</span>
+              <span className="mono muted">{new Date(l.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: string; onChange: () => void; back: () => void }) {
+  const l = engine.launch(id) as StoredLaunch;
+  const [st, setSt] = useState<LaunchState | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string; hash?: Hex } | null>(null);
+  const [confirmAll, setConfirmAll] = useState(false);
+  const [showKeys, setShowKeys] = useState(false);
+  const alive = useRef(true);
+
+  const load = useCallback(() => {
+    if (l?.token) engine.state(l).then((s) => alive.current && setSt(s), () => {});
+  }, [engine, l]);
+  useEffect(() => {
+    alive.current = true;
+    load();
+    const t = setInterval(load, 20_000);
+    return () => {
+      alive.current = false;
+      clearInterval(t);
+    };
+  }, [load]);
+
+  if (!l) return null;
+  const act = async (name: string, fn: () => Promise<{ text: string; hash?: Hex }>) => {
+    setBusy(name);
+    setMsg(null);
+    try {
+      const r = await fn();
+      setMsg({ ok: true, ...r });
+      onChange();
+      load();
+    } catch (e) {
+      setMsg({ ok: false, text: errText(e) });
+    } finally {
+      setBusy(null);
+      setConfirmAll(false);
+    }
+  };
+  const sell = (pct: number) => act(`sell${pct}`, async () => {
+    const r = await engine.sell(l, pct);
+    return { text: `Sold ${pct}%. ${hype(r.received)} HYPE went to your dev wallet`, hash: r.hash };
+  });
+
+  return (
+    <div className="page">
+      <button className="btn btn-ghost" style={{ marginBottom: 8, marginLeft: -8 }} onClick={back}>
+        Launches
+      </button>
+      <PageHead
+        title={`$${l.symbol}`}
+        sub={
+          <span style={{ display: 'inline-flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+            {l.name}
+            <span className={`status status-${l.status}`}>{l.status === 'live' ? 'Live' : l.status === 'pending' ? 'Pending' : 'Failed'}</span>
+            {l.token && <CopyText text={l.token} />}
+          </span>
+        }
+        right={
+          l.txHash && (
+            <a className="btn btn-secondary" href={txUrl(l.txHash)} target="_blank" rel="noreferrer">
+              Launch transaction <ArrowUpRight size={14} strokeWidth={1.5} />
+            </a>
+          )
+        }
+      />
+
+      {l.status === 'pending' && <div className="card empty"><p className="note">Waiting for the launch transaction. If you closed the tab while it was sending, check the transaction link.</p></div>}
+      {l.status === 'failed' && <div className="card empty"><p className="note">The launch didn't go through. Your HYPE was not spent beyond gas.</p></div>}
+
+      {l.status === 'live' && (
+        <div className="detail-grid">
+          <section className="card holdings">
+            <div className="holdings-head">
+              <div>
+                <div className="secondary" style={{ fontSize: 13 }}>You hold</div>
+                <div className="mono clay" style={{ fontSize: 32, lineHeight: '36px' }}>{st ? `${st.totalPct.toFixed(2)}%` : '…'}</div>
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <div className="secondary" style={{ fontSize: 13 }}>Selling all now</div>
+                <div className="mono" style={{ fontSize: 22, lineHeight: '28px' }}>{st ? (st.sellAllQuote === null ? 'No quote' : `≈ ${hype(st.sellAllQuote)} HYPE`) : '…'}</div>
+              </div>
+            </div>
+            {st && <RankList rows={st.holdings.map((h) => ({ label: h.label, address: h.address, pct: h.pct }))} block={l.block ? blockFmt(l.block) : undefined} />}
+            {st && st.sellAllQuote === null && (
+              <p className="note" style={{ marginTop: 12 }}>
+                The launchpad pool can't quote a sale right now. If the token moved to another exchange, export the keys and sell there.
+              </p>
+            )}
+          </section>
+
+          <section className="card actions">
+            <h2>Sell from every wallet</h2>
+            <p className="note">One transaction. Bundle wallets need no gas, your dev wallet pays it.</p>
+            <div className="sell-row">
+              {[25, 50].map((p) => (
+                <button key={p} className="btn btn-secondary" disabled={!!busy} onClick={() => void sell(p)}>
+                  {busy === `sell${p}` ? 'Selling…' : `${p}%`}
+                </button>
+              ))}
+              {!confirmAll ? (
+                <button className="btn btn-secondary" disabled={!!busy} onClick={() => setConfirmAll(true)}>
+                  100%
+                </button>
+              ) : (
+                <button className="btn btn-danger" disabled={!!busy} onClick={() => void sell(100)}>
+                  {busy === 'sell100' ? 'Selling…' : 'Sell everything'}
+                </button>
+              )}
+            </div>
+            <hr className="hairline" />
+            <button className="btn btn-secondary" disabled={!!busy} onClick={() => void act('collect', async () => ({ text: 'Moved every bundle wallet’s tokens to your dev wallet', hash: await engine.collect(l) }))}>
+              <ArrowDownToLine size={16} strokeWidth={1.5} /> {busy === 'collect' ? 'Collecting…' : 'Collect to dev wallet'}
+            </button>
+            <button className="btn btn-ghost" style={{ justifyContent: 'flex-start' }} onClick={() => setShowKeys((v) => !v)}>
+              <KeyRound size={16} strokeWidth={1.5} /> {showKeys ? 'Hide wallet keys' : 'Show wallet keys'}
+            </button>
+            {msg && (
+              <div className={msg.ok ? 'ok' : 'error'}>
+                {msg.text}
+                {msg.hash && (
+                  <>
+                    {' '}
+                    <a href={txUrl(msg.hash)} target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>
+                      View
+                    </a>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {showKeys && (
+        <section className="card keys">
+          <p className="note">Anyone with a key controls that wallet. Don't share your screen while this is open.</p>
+          {l.wallets.map((w, i) => (
+            <div key={w.address} className="key-row">
+              <span className="mono">W{i + 1}</span>
+              <a className="mono secondary" href={addressUrl(w.address)} target="_blank" rel="noreferrer">
+                {short(w.address)}
+              </a>
+              <CopyText text={w.key} label="Copy key" />
+            </div>
+          ))}
+        </section>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Wallet
+// ---------------------------------------------------------------------------
+
+function WalletPage({ engine, balance, onChange }: { engine: Engine; balance: bigint | null; onChange: () => void }) {
+  const [fund, setFund] = useState('5');
+  const [to, setTo] = useState('');
+  const [amt, setAmt] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string; hash?: Hex } | null>(null);
+  const [showKey, setShowKey] = useState(false);
+
+  const run = async (name: string, fn: () => Promise<{ text: string; hash?: Hex }>) => {
+    setBusy(name);
+    setMsg(null);
+    try {
+      setMsg({ ok: true, ...(await fn()) });
+      onChange();
+    } catch (e) {
+      setMsg({ ok: false, text: errText(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="page">
+      <PageHead title="Wallet" sub="Your dev wallet on Elysium. It launches, buys and receives every sale" />
+      <div className="wallet-grid">
+        <section className="card wallet-main">
+          <div className="secondary" style={{ fontSize: 13 }}>Balance</div>
+          <div className="mono" style={{ fontSize: 32, lineHeight: '36px' }}>
+            {balance === null ? '…' : hype(balance)} <span className="muted" style={{ fontSize: 18 }}>HYPE</span>
+          </div>
+          <div className="addr-box">
+            <span className="mono" style={{ wordBreak: 'break-all' }}>{engine.dev.address}</span>
+            <CopyText text={engine.dev.address} label="Copy" />
+          </div>
+          <p className="note">Send HYPE on Elysium (chain 99901) to this address, or top it up from your browser wallet below.</p>
+          <hr className="hairline" />
+          <h2>Top up from MetaMask or Rabby</h2>
+          <div className="inline-form">
+            <span className="input-suffix" style={{ flex: 1 }}>
+              <input className="input mono" inputMode="decimal" value={fund} onChange={(e) => setFund(e.target.value)} />
+              <em>HYPE</em>
+            </span>
+            <button className="btn btn-primary" style={{ height: 40 }} disabled={!hasInjectedWallet() || !amountOk(fund) || !!busy} onClick={() => void run('fund', async () => ({ text: `Sent ${fund} HYPE to your dev wallet`, hash: await fundFromInjected(engine.dev.address, parseEther(fund)) }))}>
+              {busy === 'fund' ? 'Confirm in your wallet…' : 'Top up'}
+            </button>
+          </div>
+          {!hasInjectedWallet() && <small className="muted">No browser wallet found. Send HYPE to the address above instead</small>}
+        </section>
+
+        <section className="card wallet-side">
+          <h2>Withdraw</h2>
+          <label className="field">
+            <span>To address</span>
+            <input className="input mono" value={to} placeholder="0x…" onChange={(e) => setTo(e.target.value.trim())} />
+          </label>
+          <label className="field">
+            <span>Amount</span>
+            <span className="input-suffix">
+              <input className="input mono" inputMode="decimal" value={amt} placeholder="max" onChange={(e) => setAmt(e.target.value)} />
+              <em>HYPE</em>
+            </span>
+          </label>
+          <button
+            className="btn btn-secondary"
+            disabled={!isAddress(to) || (amt !== '' && !amountOk(amt)) || !!busy}
+            onClick={() => void run('withdraw', async () => ({ text: 'Sent', hash: await engine.withdraw(to as Address, amt === '' ? 'max' : parseEther(amt)) }))}
+          >
+            {busy === 'withdraw' ? 'Sending…' : amt === '' ? 'Withdraw everything' : `Withdraw ${amt} HYPE`}
+          </button>
+          <hr className="hairline" />
+          <h2>Backup</h2>
+          <p className="note">The file holds every wallet, encrypted with your password. Download it again after each launch.</p>
+          <button className="btn btn-secondary" onClick={() => download(engine.vault.backupBlob(), `myrmidon-backup-${new Date().toISOString().slice(0, 10)}.json`)}>
+            <Download size={16} strokeWidth={1.5} /> Download backup
+          </button>
+          <button className="btn btn-ghost" style={{ justifyContent: 'flex-start' }} onClick={() => setShowKey((v) => !v)}>
+            <KeyRound size={16} strokeWidth={1.5} /> {showKey ? 'Hide dev key' : 'Show dev key'}
+          </button>
+          {showKey && <CopyText text={engine.vault.data.dev} label="Copy dev key" />}
+        </section>
+      </div>
+      {msg && (
+        <div className={msg.ok ? 'ok' : 'error'} style={{ marginTop: 16 }}>
+          {msg.text}
+          {msg.hash && (
+            <>
+              {' '}
+              <a href={txUrl(msg.hash)} target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>
+                View
+              </a>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
