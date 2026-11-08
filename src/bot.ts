@@ -3,16 +3,25 @@ import { formatEther, isAddress, parseEther, type Address } from 'viem';
 import { addressUrl, txUrl } from './chain.js';
 import { config } from './config.js';
 import { uploadImage } from './ipfs.js';
+import { MAIN_LAUNCHPAD } from './launchpad.js';
 import type { Draft, Kit, Preview } from './service.js';
 import type { LaunchRow } from './store.js';
 
+// --- Buy % limits (validated after simulation against % of supply) ---
+const MAX_DEV_PCT = 7;    // max % of token supply the dev buy may get
+const MAX_WALLET_PCT = 3; // max % of token supply any single bundle wallet may get
+
 type Step = 'name' | 'symbol' | 'image' | 'description' | 'x' | 'telegram' | 'website' | 'devBuy' | 'wallets' | 'eachBuy' | 'withdrawTo' | 'withdrawAmount';
+
+interface WalletPick { label: string; address: Address }
 
 interface Session {
   step?: Step;
   draft: Partial<Draft>;
   preview?: Preview;
   withdrawTo?: Address;
+  /** Active wallet-picker state for a pending sell. */
+  sellPick?: { launchId: number; pct: number; selected: boolean[]; wallets: WalletPick[] };
 }
 
 const sessions = new Map<number, Session>();
@@ -33,14 +42,16 @@ const HTML = { parse_mode: 'HTML' as const, link_preview_options: { is_disabled:
 const PROMPTS: Record<Step, string> = {
   name: '<b>Token name?</b>\nFor example: Elysium Frog',
   symbol: '<b>Ticker?</b>\n2 to 10 letters or numbers, for example: EFROG',
-  image: config.PINATA_JWT ? '<b>Token image</b>\nSend a photo, or an image link (https:// or ipfs://).' : '<b>Token image</b>\nSend an image link (https:// or ipfs://).',
+  image: config.PINATA_JWT
+    ? '<b>Token image</b>\nSend a photo, drag and drop an image file, or paste a link (https:// or ipfs://).'
+    : '<b>Token image</b>\nSend an image link (https:// or ipfs://).',
   description: '<b>Description?</b> One or two lines.',
   x: '<b>X (Twitter) link?</b>',
   telegram: '<b>Telegram link?</b>',
   website: '<b>Website?</b>',
-  devBuy: '<b>Dev buy</b>\nHow much HYPE should your dev wallet buy at launch?',
+  devBuy: `<b>Dev buy</b>\nHow much HYPE should your dev wallet buy at launch?\nMax is <b>${MAX_DEV_PCT}% of supply</b> — the preview will show the exact %.`,
   wallets: `<b>How many bundle wallets?</b> (1 to ${config.MAX_WALLETS})\nEach is a fresh wallet that buys in the launch transaction. With your dev wallet that makes up to 10.`,
-  eachBuy: '<b>HYPE per bundle wallet?</b>',
+  eachBuy: `<b>HYPE per bundle wallet?</b>\nMax is <b>${MAX_WALLET_PCT}% of supply</b> per wallet — the preview will show the exact %.`,
   withdrawTo: '<b>Withdraw HYPE</b>\nSend the Elysium address to send to.',
   withdrawAmount: '<b>How much HYPE?</b> Send a number, or tap Max.',
 };
@@ -49,7 +60,7 @@ const SKIPPABLE: Step[] = ['image', 'description', 'x', 'telegram', 'website'];
 const PRESETS: Partial<Record<Step, string[]>> = {
   devBuy: ['0', '0.5', '1', '2', '5'],
   wallets: ['2', '3', '5', '7', '9'],
-  eachBuy: ['0.1', '0.25', '0.5', '1', '2'],
+  eachBuy: ['0.1', '0.2', '0.5', '1', '2'],
 };
 const ORDER: Step[] = ['name', 'symbol', 'image', 'description', 'x', 'telegram', 'website', 'devBuy', 'wallets', 'eachBuy'];
 
@@ -102,10 +113,34 @@ export function makeBot(kit: Kit): Bot {
     try {
       const p = await kit.preview(BigInt(ctx.from!.id), d);
       s.preview = p;
+
+      // --- % buy limit checks ---
+      if (d.devBuy > 0n && p.devPct > MAX_DEV_PCT) {
+        const kb = new InlineKeyboard().text('✏️ Change dev buy', 'new').text('✖ Cancel', 'cancel');
+        await ctx.api.editMessageText(
+          ctx.chat!.id, wait.message_id,
+          `⚠️ Your dev buy would get <b>${p.devPct.toFixed(2)}%</b> of supply — the max is <b>${MAX_DEV_PCT}%</b>.\nLower your dev buy amount and start over.`,
+          { ...HTML, reply_markup: kb },
+        );
+        return;
+      }
+      const maxWalletPct = p.eachPct.length ? Math.max(...p.eachPct) : 0;
+      if (maxWalletPct > MAX_WALLET_PCT) {
+        const kb = new InlineKeyboard().text('✏️ Change amount', 'new').text('✖ Cancel', 'cancel');
+        await ctx.api.editMessageText(
+          ctx.chat!.id, wait.message_id,
+          `⚠️ Each bundle wallet would get up to <b>${maxWalletPct.toFixed(2)}%</b> of supply — the max is <b>${MAX_WALLET_PCT}% per wallet</b>.\nLower the per-wallet amount and start over.`,
+          { ...HTML, reply_markup: kb },
+        );
+        return;
+      }
+
       const avg = p.eachPct.length ? p.eachPct.reduce((a, b) => a + b, 0) / p.eachPct.length : 0;
       const cost = p.spend + p.fee + p.gasCost;
       const text =
         `<b>Preview: $${esc(d.symbol)}</b> (${esc(d.name)})\n\n` +
+        `Launchpad: <b>${MAIN_LAUNCHPAD.name}</b>\n` +
+        `Factory: <code>${short(MAIN_LAUNCHPAD.factory)}</code> · Hook: <code>${short(MAIN_LAUNCHPAD.pool.hooks)}</code>\n\n` +
         (d.devBuy > 0n ? `Dev buy: ${hype(d.devBuy)} HYPE → <b>${p.devPct.toFixed(2)}%</b> of supply\n` : 'No dev buy\n') +
         `${d.wallets} wallets × ${hype(d.eachBuy)} HYPE → about <b>${avg.toFixed(2)}%</b> each\n` +
         `You'll hold <b>${p.totalPct.toFixed(2)}%</b> in total\n\n` +
@@ -133,12 +168,22 @@ export function makeBot(kit: Kit): Bot {
     if (l.status === 'failed') text += '\n❌ The launch did not go through. Your HYPE was not spent (only gas, if the transaction was sent).\n';
     if (l.txHash) text += `<a href="${txUrl(l.txHash)}">Launch transaction</a>\n`;
     if (l.status === 'live' && l.token) {
+      text += `\nLaunchpad: <b>${MAIN_LAUNCHPAD.name}</b>\n`;
       text += `Token: <code>${l.token}</code>\n\n`;
       const st = await kit.status(l);
-      for (const h of st.holdings) text += `${h.label} <a href="${addressUrl(h.address)}">${short(h.address)}</a>: ${h.pct.toFixed(2)}%\n`;
+      for (const h of st.holdings) {
+        // Dev wallet = creator; bundle wallets numbered from 1
+        const label = h.label === 'Dev wallet' ? 'Dev wallet (creator)' : h.label;
+        text += `${label} <a href="${addressUrl(h.address)}">${short(h.address)}</a>: ${h.pct.toFixed(2)}%\n`;
+      }
       text += `\nYou hold <b>${st.totalPct.toFixed(2)}%</b> in total.\n`;
-      text += st.sellAllQuote === null ? "Can't quote a sale on the launchpad pool right now (the token may have moved to another exchange).\n" : `Selling everything now ≈ <b>${hype(st.sellAllQuote)} HYPE</b>\n`;
-      kb.text('Sell 25%', `sell:${l.id}:25`).text('Sell 50%', `sell:${l.id}:50`).text('Sell 100%', `sellask:${l.id}`).row();
+      // Plain note about why all buys look like same sender on Agora
+      text += `ℹ️ On Agora/explorers all buys show your dev wallet as sender — tokens land in each bundle wallet directly. This is normal.\n`;
+      text += st.sellAllQuote === null
+        ? "Can't quote a sale on the launchpad pool right now (the token may have moved to another exchange).\n"
+        : `Selling everything now ≈ <b>${hype(st.sellAllQuote)} HYPE</b>\n`;
+      // Sell buttons now go through the wallet picker
+      kb.text('Sell 25%', `sellpick:${l.id}:25`).text('Sell 50%', `sellpick:${l.id}:50`).text('Sell 100%', `sellpick:${l.id}:100`).row();
       kb.text('📥 Collect to dev wallet', `collect:${l.id}`).row();
       kb.text('🔑 Export wallet keys', `keys:${l.id}`).row();
     }
@@ -151,6 +196,17 @@ export function makeBot(kit: Kit): Bot {
     const l = await kit.store.launch(id);
     if (!l || l.telegramId !== BigInt(ctx.from!.id)) throw new Error('Launch not found');
     return l;
+  };
+
+  // Builds the inline keyboard for the wallet sell picker
+  const buildSellPickKb = (launchId: number, pct: number, selected: boolean[], wallets: WalletPick[]): InlineKeyboard => {
+    const kb = new InlineKeyboard();
+    wallets.forEach((w, i) => {
+      kb.text(`${selected[i] ? '✅' : '◻️'} ${w.label} (${short(w.address)})`, `selltog:${launchId}:${pct}:${i}`).row();
+    });
+    if (selected.some(Boolean)) kb.text(`💸 Confirm sell ${pct}%`, `sellgo:${launchId}:${pct}`).row();
+    kb.text('✖ Cancel', `open:${launchId}`);
+    return kb;
   };
 
   // ---- commands ----
@@ -235,28 +291,63 @@ export function makeBot(kit: Kit): Bot {
     await launchView(ctx, await ownLaunch(ctx, Number(ctx.match[1])));
   });
 
-  bot.callbackQuery(/^sellask:(\d+)$/, async (ctx) => {
+  // ---- sell wallet picker ----
+
+  /** Shows the wallet picker for a sell. All wallets checked by default. */
+  bot.callbackQuery(/^sellpick:(\d+):(\d+)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
-    const id = ctx.match[1];
-    await ctx.reply('Sell <b>100%</b> from the dev wallet and every bundle wallet?', {
-      ...HTML,
-      reply_markup: new InlineKeyboard().text('Yes, sell everything', `sell:${id}:100`).text('No', `open:${id}`),
-    });
+    const launchId = Number(ctx.match[1]);
+    const pct = Number(ctx.match[2]);
+    const l = await ownLaunch(ctx, launchId);
+    if (!l.token) return;
+    const dev = await kit.devWallet(BigInt(ctx.from.id));
+    const bundle = await kit.store.bundle(launchId);
+    const wallets: WalletPick[] = [
+      { label: 'Dev wallet (creator)', address: dev.address },
+      ...bundle.map((b, i) => ({ label: `Bundle wallet ${i + 1}`, address: b.address })),
+    ];
+    const s = session(ctx.chat!.id);
+    s.sellPick = { launchId, pct, selected: wallets.map(() => true), wallets };
+    const kb = buildSellPickKb(launchId, pct, s.sellPick.selected, wallets);
+    const text = `<b>Sell ${pct}%</b>\nChoose which wallets to sell from. Tap to toggle ✅/◻️`;
+    await ctx.editMessageText(text, { ...HTML, reply_markup: kb }).catch(() => ctx.reply(text, { ...HTML, reply_markup: kb }));
   });
 
-  bot.callbackQuery(/^sell:(\d+):(\d+)$/, async (ctx) => {
-    const l = await ownLaunch(ctx, Number(ctx.match[1]));
-    const pct = Number(ctx.match[2]);
-    await ctx.answerCallbackQuery(`Selling ${pct}%…`);
-    const msg = await ctx.reply(`Selling ${pct}% from all wallets in one transaction…`);
+  /** Toggles one wallet in the picker and refreshes the keyboard. */
+  bot.callbackQuery(/^selltog:(\d+):(\d+):(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const s = session(ctx.chat!.id);
+    if (!s.sellPick) return;
+    const wi = Number(ctx.match[3]);
+    s.sellPick.selected[wi] = !s.sellPick.selected[wi];
+    const { launchId, pct, selected, wallets } = s.sellPick;
+    await ctx.editMessageReplyMarkup({ reply_markup: buildSellPickKb(launchId, pct, selected, wallets) }).catch(() => {});
+  });
+
+  /** Executes the sell with the wallets the user chose in the picker. */
+  bot.callbackQuery(/^sellgo:(\d+):(\d+)$/, async (ctx) => {
+    const s = session(ctx.chat!.id);
+    if (!s.sellPick || s.sellPick.launchId !== Number(ctx.match[1])) {
+      return ctx.answerCallbackQuery('Sell session expired. Open the launch and try again.');
+    }
+    const { launchId, pct, selected } = s.sellPick;
+    s.sellPick = undefined;
+    const l = await ownLaunch(ctx, launchId);
+    // Map picker indices to service indices: 0=dev (-1), 1..N=bundle wallets (0..N-1)
+    const walletIndices = selected.map((v, i) => (v ? i - 1 : null)).filter((v): v is number => v !== null);
+    const count = walletIndices.length;
+    await ctx.answerCallbackQuery(`Selling ${pct}% from ${count} wallet${count !== 1 ? 's' : ''}…`);
+    const msg = await ctx.reply(`Selling ${pct}% from ${count} wallet${count !== 1 ? 's' : ''} in one transaction…`);
     try {
-      const r = await kit.sell(l, pct);
+      const r = await kit.sell(l, pct, walletIndices);
       await ctx.api.editMessageText(ctx.chat!.id, msg.message_id, `✅ Sold ${pct}%. About <b>${hype(r.received)} HYPE</b> went to your dev wallet.\n<a href="${txUrl(r.hash)}">Transaction</a>`, HTML);
       await launchView(ctx, l, false);
     } catch (err) {
       await ctx.api.editMessageText(ctx.chat!.id, msg.message_id, `❌ ${esc(errText(err))}`, HTML);
     }
   });
+
+  // ---- collect & keys ----
 
   bot.callbackQuery(/^collect:(\d+)$/, async (ctx) => {
     const l = await ownLaunch(ctx, Number(ctx.match[1]));
@@ -280,6 +371,8 @@ export function makeBot(kit: Kit): Bot {
       keys.map((k, i) => `Wallet ${i + 1} <code>${k.address}</code>\n<tg-spoiler><code>${k.key}</code></tg-spoiler>`).join('\n\n');
     await ctx.reply(text, HTML);
   });
+
+  // ---- dev wallet ----
 
   bot.callbackQuery('wallet', async (ctx) => {
     await ctx.answerCallbackQuery();
@@ -305,6 +398,7 @@ export function makeBot(kit: Kit): Bot {
 
   // ---- typed answers ----
 
+  /** Handle a photo sent as the token image — downloads from Telegram and uploads to IPFS. */
   bot.on('message:photo', async (ctx) => {
     const s = session(ctx.chat.id);
     if (s.step !== 'image') return;
@@ -313,7 +407,28 @@ export function makeBot(kit: Kit): Bot {
       const file = await ctx.api.getFile(ctx.message.photo.at(-1)!.file_id);
       const res = await fetch(`https://api.telegram.org/file/bot${config.BOT_TOKEN}/${file.file_path}`);
       s.draft.image = await uploadImage(new Uint8Array(await res.arrayBuffer()), 'token.jpg');
-      await ctx.reply('Image uploaded.');
+      await ctx.reply('✅ Image uploaded.');
+      await next(ctx, 'image');
+    } catch (err) {
+      await ctx.reply(`Couldn't upload the image: ${errText(err)}. Send a link instead, or tap Skip.`);
+    }
+  });
+
+  /** Handle an image file (dragged in or sent as document) — same as photo upload. */
+  bot.on('message:document', async (ctx) => {
+    const s = session(ctx.chat.id);
+    if (s.step !== 'image') return;
+    if (!config.PINATA_JWT) return ctx.reply('File upload is off here. Send an image link instead, or tap Skip.');
+    const doc = ctx.message.document;
+    if (!doc.mime_type?.startsWith('image/')) {
+      return ctx.reply('Please send an image file (JPG, PNG, GIF, WebP, etc.), or paste a link.');
+    }
+    try {
+      const file = await ctx.api.getFile(doc.file_id);
+      const res = await fetch(`https://api.telegram.org/file/bot${config.BOT_TOKEN}/${file.file_path}`);
+      const ext = doc.mime_type.split('/')[1] ?? 'jpg';
+      s.draft.image = await uploadImage(new Uint8Array(await res.arrayBuffer()), `token.${ext}`);
+      await ctx.reply('✅ Image uploaded.');
       await next(ctx, 'image');
     } catch (err) {
       await ctx.reply(`Couldn't upload the image: ${errText(err)}. Send a link instead, or tap Skip.`);

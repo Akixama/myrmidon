@@ -219,20 +219,26 @@ export class Kit {
     return { launch, holdings, totalPct: pctOf(bals.reduce((a, b) => a + b, 0n), supply), sellAllQuote };
   }
 
-  /** HYPE the dev wallet would receive from selling `pct`% of every wallet now. */
-  async quoteSell(launch: LaunchRow, pct: number): Promise<bigint> {
-    const { dev, legs, bundle } = await this.sellLegs(launch, pct, 0n);
+  /**
+   * HYPE the dev wallet would receive from selling `pct`% of the chosen wallets now.
+   * @param walletIndices - optional filter: -1 = dev wallet, 0..N-1 = bundle wallets. Omit for all.
+   */
+  async quoteSell(launch: LaunchRow, pct: number, walletIndices?: number[]): Promise<bigint> {
+    const { dev, legs, bundle } = await this.sellLegs(launch, pct, 0n, walletIndices);
     if (!legs.length) return 0n;
     const data = encodeSellAll(launch.token!, MAIN_LAUNCHPAD.pool, legs, dev.address, 0n, deadlineIn(600));
     return num(await this.simulate(dev.address, data, bundle.map((b) => b.account.address)));
   }
 
-  /** Sells `pct`% of the tokens in the dev wallet and every bundle wallet, in one transaction. */
-  async sell(launch: LaunchRow, pct: number): Promise<{ hash: Hex; received: bigint }> {
+  /**
+   * Sells `pct`% of the tokens in the chosen wallets, in one transaction.
+   * @param walletIndices - optional filter: -1 = dev wallet, 0..N-1 = bundle wallets. Omit for all.
+   */
+  async sell(launch: LaunchRow, pct: number, walletIndices?: number[]): Promise<{ hash: Hex; received: bigint }> {
     return this.exclusive(launch.telegramId, async () => {
-      const quote = await this.quoteSell(launch, pct);
-      if (quote === 0n) throw new Error('Nothing to sell');
-      const { dev, legs, bundle } = await this.sellLegs(launch, pct, 0n);
+      const quote = await this.quoteSell(launch, pct, walletIndices);
+      if (quote === 0n) throw new Error('Nothing to sell from the selected wallets');
+      const { dev, legs, bundle } = await this.sellLegs(launch, pct, 0n, walletIndices);
       const active = bundle.filter((b) => legs.some((l) => l.wallet === b.account.address));
       const auths = await bundleAuthorizations(active.map((b) => b.account));
       const before = await this.balance(dev.address);
@@ -292,10 +298,20 @@ export class Kit {
 
   // ---- helpers ----
 
-  private async sellLegs(launch: LaunchRow, pct: number, minOut: bigint) {
+  /**
+   * Builds the sell legs for the given wallets.
+   * @param walletIndices - optional filter: -1 = dev wallet, 0..N-1 = bundle wallets. Omit for all.
+   */
+  private async sellLegs(launch: LaunchRow, pct: number, minOut: bigint, walletIndices?: number[]) {
     const dev = await this.devWallet(launch.telegramId);
     const bundle = await this.bundleAccounts(launch);
-    const holders = [{ address: dev.address, sig: '0x' as Hex }, ...bundle.map((b) => ({ address: b.account.address, sig: b.sig }))];
+    // All holders with their service indices: -1 for dev, 0..N-1 for bundle wallets.
+    const allHolders = [
+      { address: dev.address, sig: '0x' as Hex, idx: -1 },
+      ...bundle.map((b, i) => ({ address: b.account.address, sig: b.sig, idx: i })),
+    ];
+    // Filter to the requested wallets (or use all if no filter given).
+    const holders = walletIndices === undefined ? allHolders : allHolders.filter((h) => walletIndices.includes(h.idx));
     const bals = await Promise.all(holders.map((h) => client.readContract({ address: launch.token!, abi: erc20, functionName: 'balanceOf', args: [h.address] })));
     const legs: SellLeg[] = [];
     holders.forEach((h, i) => {
