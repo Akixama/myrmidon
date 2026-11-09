@@ -316,24 +316,28 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
     <div className="page">
       <PageHead
         title="New launch"
-        sub={
-          <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <span>{MAIN_LAUNCHPAD.name} · Elysium · Chain 99901</span>
-            <span className="stamp">Factory {short(MAIN_LAUNCHPAD.factory)} · Hook {short(MAIN_LAUNCHPAD.pool.hooks)}</span>
-          </span>
-        }
+        sub={`${MAIN_LAUNCHPAD.name} · Elysium`}
       />
-      <section className="card" style={{ marginBottom: 20 }}>
-        <h2>Launch destination</h2>
-        <p className="note">{MAIN_LAUNCHPAD.name}. This is the single launch route currently supported by Myrmidon.</p>
-        <dl className="costs">
-          <div><dt>Token supply</dt><dd>1 billion · 18 decimals</dd></div>
-          <div><dt>Creator / fee recipient</dt><dd><CopyText text={engine.dev.address} /></dd></div>
-          <div><dt>Factory</dt><dd><a href={addressUrl(MAIN_LAUNCHPAD.factory)} target="_blank" rel="noreferrer">{short(MAIN_LAUNCHPAD.factory)}</a></dd></div>
-          <div><dt>Pool hook</dt><dd><CopyText text={MAIN_LAUNCHPAD.pool.hooks} /></dd></div>
-          <div><dt>Trading fee</dt><dd>Dynamic · set by the launchpad hook</dd></div>
-          <div><dt>Buy protection</dt><dd>5% slippage tolerance</dd></div>
-        </dl>
+      <section className="card launch-destination">
+        <div className="launch-destination-head">
+          <div>
+            <div className="secondary" style={{ fontSize: 13 }}>Launch on</div>
+            <h2>{MAIN_LAUNCHPAD.name}</h2>
+          </div>
+          <span className="launch-available">Available now</span>
+        </div>
+        <p className="note">Montra is the launchpad Myrmidon supports today. Other Agora launchpads need their own launch and sell integrations.</p>
+        <details className="launch-tech">
+          <summary>Contract and token details</summary>
+          <dl className="costs">
+            <div><dt>Token supply</dt><dd>1 billion · 18 decimals</dd></div>
+            <div><dt>Creator / fee recipient</dt><dd><CopyText text={engine.dev.address} /></dd></div>
+            <div><dt>Factory</dt><dd><a href={addressUrl(MAIN_LAUNCHPAD.factory)} target="_blank" rel="noreferrer">{short(MAIN_LAUNCHPAD.factory)}</a></dd></div>
+            <div><dt>Pool hook</dt><dd><CopyText text={MAIN_LAUNCHPAD.pool.hooks} /></dd></div>
+            <div><dt>Trading fee</dt><dd>Dynamic · set by the launchpad hook</dd></div>
+            <div><dt>Buy protection</dt><dd>5% slippage tolerance</dd></div>
+          </dl>
+        </details>
       </section>
       <div className="launch-grid">
         <form
@@ -360,7 +364,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
             </div>
             <label className="field">
               <span>Image</span>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div className="image-input-row">
                 <input
                   className="input"
                   value={f.image}
@@ -394,8 +398,9 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
           </fieldset>
 
           <fieldset disabled={state !== 'idle' || imageUploading}>
-            <legend>Links</legend>
-            <div className="row-3">
+            <details className="optional-links">
+              <summary>Links (optional)</summary>
+              <div className="row-3">
               <label className="field">
                 <span>X</span>
                 <input className="input" value={f.x} placeholder="https://x.com/…" onChange={(e) => set('x', e.target.value)} />
@@ -408,12 +413,13 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
                 <span>Website</span>
                 <input className="input" value={f.website} placeholder="https://…" onChange={(e) => set('website', e.target.value)} />
               </label>
-            </div>
+              </div>
+            </details>
           </fieldset>
 
           <fieldset disabled={state !== 'idle' || imageUploading}>
             <legend>Buys</legend>
-            <p className="note">Myrmidon limits: dev buy up to {MAX_DEV_PCT}% of supply; each bundle wallet up to {MAX_WALLET_PCT}%. Simulation checks the actual shares. These are app limits, not a token-wide holding restriction.</p>
+            <p className="note">Myrmidon checks the buy size: up to {MAX_DEV_PCT}% for dev and {MAX_WALLET_PCT}% per bundle wallet. These aren't token-wide holding limits.</p>
             <div className="row-2">
               <label className="field">
                 <span>Dev buy</span>
@@ -441,7 +447,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
               {source === 'fresh' ? (
                 <>
                   <input className="range" type="range" min={1} max={MAX_WALLETS} value={f.wallets} onChange={(e) => set('wallets', Number(e.target.value))} />
-                  <small>New wallets made for this launch, up to {MAX_WALLETS}. With your dev wallet that makes {count + 1} buying in the launch transaction</small>
+                  <small>{count + 1} wallets buy in one launch transaction, including dev.</small>
                 </>
               ) : mine.length === 0 ? (
                 <small>No other wallets yet. Import or make some on the Wallet page</small>
@@ -706,8 +712,8 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
                 The launchpad pool can't quote a sale right now. If the token moved to another exchange, export the keys and sell there.
               </p>
             )}
-            <p className="stamp" style={{ marginTop: 12 }}>
-              The dev wallet submits the bundle transaction; each recipient holds its own tokens. External charts may attribute swaps to the transaction sender. The balances above are read directly from each wallet.
+            <p className="note" style={{ margin: '16px 0 0' }}>
+              The dev wallet sends the bundled buys. Each wallet above holds its own tokens; trade charts may show dev as the buyer.
             </p>
           </section>
 
