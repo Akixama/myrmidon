@@ -13,15 +13,9 @@ export function hype(wei: bigint, digits = 4): string {
 
 export const blockFmt = (b: bigint | string) => BigInt(b).toLocaleString('en-US');
 
-/** A hoplon seen from the front: the Myrmidon mark. */
-export function Mark({ size = 20 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx={12} cy={12} r={11} fill="var(--clay)" />
-      <circle cx={12} cy={12} r={8.2} fill="none" stroke="var(--deep)" strokeWidth={1.3} />
-      <path d="M12 6.5 L16.5 15.5 H7.5 Z" fill="var(--deep)" />
-    </svg>
-  );
+/** The bronze helmet mark used across Myrmidon's profile and site. */
+export function Mark({ size = 28 }: { size?: number }) {
+  return <img src="/myrmidon-mark.png" width={size} height={size} alt="" aria-hidden="true" style={{ display: 'block', objectFit: 'contain' }} />;
 }
 
 export function Logo() {
