@@ -1,6 +1,6 @@
-import { encodeFunctionData, keccak256, parseAbi, toHex, zeroAddress, type Address, type Hex } from 'viem';
+import { encodeAbiParameters, encodeFunctionData, getContractAddress, keccak256, parseAbi, parseAbiParameters, toHex, zeroAddress, type Address, type Hex } from 'viem';
 
-export type LaunchpadId = 'montra' | 'elyspump';
+export type LaunchpadId = 'montra' | 'elyspump' | 'kleos' | 'perpme' | 'pangea';
 
 // Montra's enabled HYPE launch configurations (api.montramarkets.xyz/api/config,
 // 9 Nov 2026). The category is the on-chain configuration ID, not fee bps.
@@ -45,7 +45,50 @@ export const ELYSPUMP_LAUNCHPAD = {
   },
 } as const;
 
-export const LAUNCHPADS = { montra: MAIN_LAUNCHPAD, elyspump: ELYSPUMP_LAUNCHPAD } as const;
+// Kleos v5 HYPE pairs use the official Uniswap v4 manager and Universal Router.
+// The PoolKey was checked against a live HYPE-paired v5 token on 9 Nov 2026.
+export const KLEOS_LAUNCHPAD = {
+  id: 'kleos',
+  name: 'Kleos (v5)',
+  factory: '0x1c24B6d08220c9584DF1e3D8A15AD7B0D9BC2E6A' as Address,
+  poolManager: '0xe2e105d3f7209a9da11f83ccf3e7398a753823f1' as Address,
+  pool: {
+    router: '0x1b341fdd55d56f8e08409a2c25ddfad93eb03c1a' as Address,
+    fee: 0,
+    tickSpacing: 200,
+    hooks: '0x0fa71294c909b11A0b805df4763Ba576c69c2acC' as Address,
+  },
+} as const;
+
+// PerpMe's published V4 factory ABI and addresses are at perpme.fun/elysium/abi.
+// This selection uses its native-HYPE configuration and fixed 1% LP fee.
+export const PERPME_LAUNCHPAD = {
+  id: 'perpme',
+  name: 'PerpMe (v4)',
+  factory: '0xa338c80bbEC54f3439f6af22d21723226ABc48bd' as Address,
+  poolManager: '0xe2e105d3f7209a9da11f83ccf3e7398a753823f1' as Address,
+  pool: {
+    router: '0x1b341fdd55d56f8e08409a2c25ddfad93eb03c1a' as Address,
+    fee: 10000,
+    tickSpacing: 200,
+    hooks: '0xb67656Ce894ac93c0164d8490aD23161A77EE000' as Address,
+  },
+} as const;
+
+// Pangea's native-HYPE Elysium factory is open to any wallet. Its token address
+// must end in 6ea; mine a salt before previewing or sending the launch.
+export const PANGEA_LAUNCHPAD = {
+  id: 'pangea', name: 'Pangea',
+  factory: '0x9Ae1f9844d885D0A646294ECf9DFCaf40C9903CB' as Address,
+  poolManager: '0xe2e105d3f7209a9da11f83ccf3e7398a753823f1' as Address,
+  pool: {
+    router: '0x1b341fdd55d56f8e08409a2c25ddfad93eb03c1a' as Address,
+    fee: 0, tickSpacing: 60,
+    hooks: '0xfc020627A2F600c36ED4EBABd1e8124E6328a8cc' as Address,
+  },
+} as const;
+
+export const LAUNCHPADS = { montra: MAIN_LAUNCHPAD, elyspump: ELYSPUMP_LAUNCHPAD, kleos: KLEOS_LAUNCHPAD, perpme: PERPME_LAUNCHPAD, pangea: PANGEA_LAUNCHPAD } as const;
 export function launchpadFor(id: LaunchpadId) {
   const pad = LAUNCHPADS[id];
   if (!pad) throw new Error('Unknown launchpad');
@@ -81,6 +124,90 @@ export interface ElysPumpFees {
 const elysPumpLaunchAbi = parseAbi([
   'function launch((string name, string symbol, address quote, int24 startTick, uint16 buyFeeBps, uint16 sellFeeBps, address feeReceiver, uint16 receiverShareBps, uint16 holdersShareBps, uint16 buybackShareBps, uint16 snipeFeeBps, uint32 snipeSecs, uint256 devBuy, uint256 devMinOut, string metadata) p) payable returns (address)',
 ]);
+
+// Published by Kleos at thekleos.pro/abi/KleosV5Launcher.json.
+export const kleosTermsAbi = parseAbi([
+  'function launchTermsHash(address quote, address[2] rewards) view returns (bytes32)',
+]);
+
+const kleosLaunchAbi = parseAbi([
+  'function launch((string name, string symbol, string image, string metadata, address quote, uint256 quoteIn, uint256 minTokensOut, uint16 buyTaxBps, uint16 sellTaxBps, uint16 creatorBps, uint16 holdersBps, uint16 buybackBps, address[2] rewardTokens, uint16[2] rewardBps, bool antiSnipe, bytes32 termsHash, uint256 deadline) p) payable returns (address token, uint256 tokensOut)',
+]);
+
+const perpMeLaunchAbi = parseAbi([
+  'function launchToken((string name,string symbol,string metadataURI,string metadataB64,address rewardRecipient,uint8 feeMode) p,uint256 configId,uint24 lpFee,bytes32 userSalt,uint256 minTokensOut,uint256 initialBuyPairAmount) payable returns (address token,bytes32 poolId)',
+]);
+
+export function encodePerpMeLaunch(t: TokenInfo, devMinOut: bigint, creator: Address, salt: Hex): Hex {
+  const metadata = JSON.stringify({ name: t.name, symbol: t.symbol, description: t.description ?? '', image: t.image, website: t.website ?? '', twitter: t.x ?? '', telegram: t.telegram ?? '' });
+  const metadataB64 = btoa(String.fromCharCode(...new TextEncoder().encode(metadata)));
+  return encodeFunctionData({
+    abi: perpMeLaunchAbi, functionName: 'launchToken',
+    args: [{ name: t.name, symbol: t.symbol, metadataURI: '', metadataB64, rewardRecipient: creator, feeMode: 0 }, 0n, 10000, salt, devMinOut, 0n],
+  });
+}
+
+// Public factory ABI: pangea.trade/abi/elysium-launch-factory.json.
+export const pangeaAbi = parseAbi([
+  'function tokenDeployer() view returns (address)',
+  'function tokenInitCodeHash(string name_,string symbol_,address creator,string uri) view returns (bytes32)',
+  'function predictToken(address creator,(string name,string symbol,string metadataURI,bytes32 salt,address quote,address hook,address payee,uint16 feeBps,uint256 marketCap,uint256 devBuy,(uint32 eid,address recipient,uint256 amount)[] buys,uint256 buysValue) p) view returns (address token,bytes32 launchId)',
+  'function launch((string name,string symbol,string metadataURI,bytes32 salt,address quote,address hook,address payee,uint16 feeBps,uint256 marketCap,uint256 devBuy,(uint32 eid,address recipient,uint256 amount)[] buys,uint256 buysValue) p) payable returns ((address token,address splitter,address launchOwner,address locker,uint128 liquidity) out)',
+]);
+
+const base64Json = (object: unknown) => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(object))));
+export const pangeaMetadataUri = (t: TokenInfo) => `data:application/json;base64,${base64Json({ name: t.name, symbol: t.symbol, image: t.image, description: t.description ?? '', website: t.website ?? '', twitter: t.x ?? '', telegram: t.telegram ?? '' })}`;
+
+export function minePangeaSalt(creator: Address, deployer: Address, initHash: Hex): Hex {
+  const seed = newSalt('pangea');
+  for (let i = 0; i < 100_000; i++) {
+    const salt = keccak256(toHex(`${seed}:${i}`));
+    const compound = keccak256(encodeAbiParameters(parseAbiParameters('address,bytes32'), [creator, salt]));
+    const token = getContractAddress({ opcode: 'CREATE2', from: deployer, salt: compound, bytecodeHash: initHash });
+    if (token.toLowerCase().endsWith('6ea')) return salt;
+  }
+  throw new Error('Could not find a Pangea token address. Simulate again');
+}
+
+export function encodePangeaLaunch(t: TokenInfo, creator: Address, salt: Hex, devBuy: bigint): Hex {
+  return encodeFunctionData({
+    abi: pangeaAbi, functionName: 'launch', args: [{
+      name: t.name, symbol: t.symbol, metadataURI: pangeaMetadataUri(t), salt,
+      quote: zeroAddress, hook: PANGEA_LAUNCHPAD.pool.hooks, payee: creator,
+      feeBps: 100, marketCap: 40n * 10n ** 18n, devBuy, buys: [], buysValue: 0n,
+    }],
+  });
+}
+
+export function encodeKleosLaunch(t: TokenInfo, devBuy: bigint, devMinOut: bigint, fees: ElysPumpFees, termsHash: Hex, deadline: bigint): Hex {
+  if (![fees.buyFeeBps, fees.sellFeeBps].every((v) => Number.isInteger(v) && v >= 100 && v <= 1000)) {
+    throw new Error('Kleos buy and sell taxes must each be between 1% and 10%');
+  }
+  return encodeFunctionData({
+    abi: kleosLaunchAbi,
+    functionName: 'launch',
+    args: [{
+      name: t.name,
+      symbol: t.symbol,
+      image: t.image,
+      metadata: JSON.stringify({ description: t.description ?? '', website: t.website ?? '', x: t.x ?? '', telegram: t.telegram ?? '' }),
+      quote: zeroAddress,
+      // For native-HYPE pairs the first buy is msg.value; quoteIn is for ERC-20 pairs.
+      quoteIn: 0n,
+      minTokensOut: devMinOut,
+      buyTaxBps: fees.buyFeeBps,
+      sellTaxBps: fees.sellFeeBps,
+      creatorBps: 10000,
+      holdersBps: 0,
+      buybackBps: 0,
+      rewardTokens: [zeroAddress, zeroAddress],
+      rewardBps: [0, 0],
+      antiSnipe: false,
+      termsHash,
+      deadline,
+    }],
+  });
+}
 
 export function encodeElysPumpLaunch(t: TokenInfo, devBuy: bigint, devMinOut: bigint, feeTo: Address, fees: ElysPumpFees): Hex {
   if (!Number.isInteger(fees.buyFeeBps) || !Number.isInteger(fees.sellFeeBps) || fees.buyFeeBps < 0 || fees.buyFeeBps > 1000 || fees.sellFeeBps < 0 || fees.sellFeeBps > 1000) {

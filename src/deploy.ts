@@ -12,6 +12,6 @@ export const KIT_DEPLOY_DATA = concat([KIT_SALT, KIT_INIT_CODE]);
 export const DELEGATION_CODE = `0xef0100${KIT_ADDRESS.slice(2)}`.toLowerCase();
 
 export const ELYSIUM_CHAIN_ID = 99901;
-export const ELYSIUM_RPCS = ['https://rpc.agoradex.app', 'https://rpc.thekleos.xyz/rpc', 'https://rpc-live.elysp.com'];
+export const ELYSIUM_RPCS = ['https://rpc.elysium.kinetiq.xyz', 'https://rpc.agoradex.app', 'https://rpc.thekleos.xyz/rpc', 'https://rpc-live.elysp.com'];
 // Gas a launch uses (measured on a mainnet fork): about 1.06M plus 100k per wallet, with headroom.
 export const launchGas = (wallets: number) => 1_300_000n + 130_000n * BigInt(wallets);

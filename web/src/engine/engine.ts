@@ -17,8 +17,8 @@ import {
 } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { launchGas } from '@core/deploy';
-import { deadlineIn, encodeExecute, encodeKitLaunch, encodeSellAll, encodeSweepFor, kitAbi, kitCode, signController, type LaunchPlan, type SellLeg } from '@core/kit';
-import { encodeElysPumpLaunch, encodeLaunch, launchpadFor, newSalt, type LaunchpadId, type TokenInfo } from '@core/launchpad';
+import { deadlineIn, encodeExecute, encodeKitLaunch, encodeSellAll, encodeSweepFor, encodeWalletBuy, kitAbi, kitCode, signController, type LaunchPlan, type SellLeg } from '@core/kit';
+import { encodeElysPumpLaunch, encodeKleosLaunch, encodePerpMeLaunch, encodePangeaLaunch, encodeLaunch, kleosTermsAbi, KLEOS_LAUNCHPAD, PANGEA_LAUNCHPAD, pangeaAbi, pangeaMetadataUri, minePangeaSalt, launchpadFor, newSalt, type LaunchpadId, type TokenInfo } from '@core/launchpad';
 import { bundleAuthorizations, client, elysium, ensureKitDeployed, sendAsKit, walletFor } from './chain';
 import type { SavedWallet, StoredLaunch, Vault } from './vault';
 
@@ -43,6 +43,8 @@ export interface Draft extends TokenInfo {
   devBuy: bigint;
   wallets: number;
   eachBuy: bigint;
+  walletBuys?: bigint[];
+  buyMode?: 'bundle' | 'separate';
   useWallets?: Address[]; // saved wallets to use as bundle wallets instead of fresh ones
 }
 
@@ -61,6 +63,7 @@ export interface Preview {
   enough: boolean;
   bundle: { account: PrivateKeyAccount; key: Hex }[];
   minOuts: bigint[];
+  walletGas: bigint;
   launchData: Hex;
 }
 
@@ -164,10 +167,10 @@ export class Engine {
 
   async preview(d: Draft): Promise<Preview> {
     launchpadFor(d.launchpad);
-    if (d.launchpad === 'elyspump' && (d.name.length < 2 || d.name.length > 24 || !/^[A-Z0-9]{2,8}$/.test(d.symbol))) {
-      throw new Error('ElysPump needs a name of 2–24 characters and a ticker of 2–8 letters or numbers');
+    if (d.launchpad !== 'montra' && (d.name.length < 2 || d.name.length > 24 || !/^[A-Z0-9]{2,8}$/.test(d.symbol))) {
+      throw new Error('This launchpad needs a name of 2–24 characters and a ticker of 2–8 letters or numbers');
     }
-    if (d.devBuy < 0n || d.eachBuy < parseEther('0.001')) throw new Error('Use a nonnegative dev buy and at least 0.001 HYPE per wallet');
+    if (d.devBuy < 0n) throw new Error('Use a nonnegative dev buy');
     if (d.useWallets && (!d.useWallets.length || new Set(d.useWallets.map(a => a.toLowerCase())).size !== d.useWallets.length)) throw new Error('Choose distinct bundle wallets');
     const dev = this.dev;
     const own = (d.useWallets ?? []).map((a) => {
@@ -178,17 +181,35 @@ export class Engine {
     });
     const count = own.length || d.wallets;
     if (!Number.isInteger(count) || count < 1 || count > MAX_WALLETS) throw new Error(`Use 1 to ${MAX_WALLETS} bundle wallets`);
+    const amounts = d.walletBuys ?? Array(count).fill(d.eachBuy) as bigint[];
+    if (amounts.length !== count || amounts.some(a => a < parseEther('0.001'))) throw new Error('Set at least 0.001 HYPE for each wallet');
     const bundle = own.length
       ? own
       : Array.from({ length: count }, () => {
           const key = generatePrivateKey();
           return { key, account: privateKeyToAccount(key) };
         });
-    const spend = d.devBuy + d.eachBuy * BigInt(count);
+    const spend = d.devBuy + amounts.reduce((a, b) => a + b, 0n);
     const fee = feeFor(spend);
-    const salt = newSalt(d.symbol);
+    let salt = newSalt(d.symbol);
+    if (d.launchpad === 'pangea') {
+      const [deployer, initHash] = await Promise.all([
+        client.readContract({ address: PANGEA_LAUNCHPAD.factory, abi: pangeaAbi, functionName: 'tokenDeployer' }),
+        client.readContract({ address: PANGEA_LAUNCHPAD.factory, abi: pangeaAbi, functionName: 'tokenInitCodeHash', args: [d.name, d.symbol, dev.address, pangeaMetadataUri(d)] }),
+      ]);
+      salt = minePangeaSalt(dev.address, deployer, initHash);
+    }
+    const kleosTermsHash = d.launchpad === 'kleos'
+      ? await client.readContract({ address: KLEOS_LAUNCHPAD.factory, abi: kleosTermsAbi, functionName: 'launchTermsHash', args: [zeroAddress, [zeroAddress, zeroAddress]] })
+      : undefined;
     const launchData = (devMinOut: bigint) => d.launchpad === 'elyspump'
       ? encodeElysPumpLaunch(d, d.devBuy, devMinOut, dev.address, d)
+      : d.launchpad === 'kleos'
+      ? encodeKleosLaunch(d, d.devBuy, devMinOut, d, kleosTermsHash!, deadlineIn(900))
+      : d.launchpad === 'perpme'
+      ? encodePerpMeLaunch(d, devMinOut, dev.address, salt)
+      : d.launchpad === 'pangea'
+      ? encodePangeaLaunch(d, dev.address, salt, d.devBuy)
       : encodeLaunch(d, d.devBuy, devMinOut, dev.address, salt, d.montraCategory);
     const addrs = bundle.map((b) => b.account.address);
     const plan = this.plan(dev.address, launchData(0n), d, addrs, addrs.map(() => 0n), fee);
@@ -204,15 +225,17 @@ export class Engine {
     const bals = rets.slice(1, 1 + holders.length).map(num);
     const supply = num(rets[1 + holders.length]!);
     if (supply <= 0n) throw new Error('Unable to verify token supply');
-    if (bals[0]! * 100n > supply * BigInt(MAX_DEV_PCT)) throw new Error(`Dev buy exceeds the Myrimdon ${MAX_DEV_PCT}% supply limit. Lower the amount`);
+    const maxDevPct = d.launchpad === 'kleos' ? 5 : MAX_DEV_PCT;
+    if (bals[0]! * 100n > supply * BigInt(maxDevPct)) throw new Error(`Dev buy exceeds the ${maxDevPct}% supply limit. Lower the amount`);
     if (bals.slice(1).some(b => b * 100n > supply * BigInt(MAX_WALLET_PCT))) throw new Error(`A bundle buy exceeds the Myrimdon ${MAX_WALLET_PCT}% supply limit. Lower the per-wallet amount`);
     const [balance, fees, block] = await Promise.all([this.balance(dev.address), client.estimateFeesPerGas(), client.getBlockNumber()]);
     // ElysPump's direct launch alone used ~1.41M gas in a recent receipt; allow
     // additional room for KitAccount and every bundled swap.
-    const gasUnits = d.launchpad === 'elyspump' ? 1_900_000n + 180_000n * BigInt(count) : launchGas(count);
-    const gasCost = gasUnits * fees.maxFeePerGas!;
+    const gasUnits = d.launchpad !== 'montra' ? 1_900_000n + 180_000n * BigInt(count) : launchGas(count);
+    const walletGas = d.buyMode === 'separate' ? 300_000n * fees.maxFeePerGas! : 0n;
+    const gasCost = gasUnits * fees.maxFeePerGas! + walletGas * BigInt(count);
     return {
-      draft: { ...d, wallets: count },
+      draft: { ...d, wallets: count, walletBuys: amounts },
       dev: dev.address,
       token,
       block,
@@ -226,6 +249,7 @@ export class Engine {
       enough: balance >= spend + fee + gasCost,
       bundle,
       minOuts: bals.slice(1).map((b) => minus(b, SLIPPAGE_BPS)),
+      walletGas,
       launchData: launchData(d.devBuy > 0n ? minus(bals[0]!, SLIPPAGE_BPS) : 0n),
     };
   }
@@ -246,11 +270,12 @@ export class Engine {
         symbol: d.symbol,
         image: d.image,
         launchpad: d.launchpad,
-        buyFeeBps: d.launchpad === 'elyspump' ? d.buyFeeBps : undefined,
-        sellFeeBps: d.launchpad === 'elyspump' ? d.sellFeeBps : undefined,
+        buyFeeBps: d.launchpad === 'elyspump' || d.launchpad === 'kleos' ? d.buyFeeBps : undefined,
+        sellFeeBps: d.launchpad === 'elyspump' || d.launchpad === 'kleos' ? d.sellFeeBps : undefined,
         status: 'pending',
         devBuy: d.devBuy.toString(),
         eachBuy: d.eachBuy.toString(),
+        buyMode: d.buyMode ?? 'bundle',
         createdAt: Date.now(),
         wallets,
         dev: dev.address,
@@ -259,13 +284,43 @@ export class Engine {
       const set = (patch: Partial<StoredLaunch>) => this.vault.update(() => Object.assign(launch, patch));
       try {
         await ensureKitDeployed(dev);
-        const plan = this.plan(dev.address, p.launchData, d, wallets.map((x) => x.address), p.minOuts, p.fee);
+        if (d.buyMode === 'separate') {
+          const amounts = d.walletBuys ?? wallets.map(() => d.eachBuy);
+          const calls = await Promise.all(wallets.map(async (wallet, i) => {
+            const balance = await this.balance(wallet.address);
+            const target = amounts[i]! + p.walletGas;
+            return { target: wallet.address, value: target > balance ? target - balance : 0n, data: '0x' as Hex };
+          }));
+          const funding = calls.filter(call => call.value > 0n);
+          if (funding.length) {
+            const fundingHash = await sendAsKit(dev, encodeExecute(funding));
+            const funded = await client.waitForTransactionReceipt({ hash: fundingHash, timeout: 120_000 });
+            if (funded.status !== 'success') throw new Error('Could not fund the selected wallets. Launch was not sent');
+          }
+        }
+        const plan = this.plan(dev.address, p.launchData, d, d.buyMode === 'separate' ? [] : wallets.map((x) => x.address), d.buyMode === 'separate' ? [] : p.minOuts, p.fee);
         const hash = await sendAsKit(dev, encodeKitLaunch(plan));
         await set({ txHash: hash });
         onSent?.(hash);
         const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
         if (r.status !== 'success') await set({ status: 'failed', block: r.blockNumber.toString() });
-        else await set({ status: 'live', token: tokenFromLogs(r.logs, launchpadFor(d.launchpad).pool.hooks) ?? p.token, block: r.blockNumber.toString() });
+        else {
+          const token = tokenFromLogs(r.logs, launchpadFor(d.launchpad).pool.hooks) ?? p.token;
+          await set({ status: 'live', token, block: r.blockNumber.toString() });
+          if (d.buyMode === 'separate') {
+            const amounts = d.walletBuys ?? wallets.map(() => d.eachBuy);
+            const pool = launchpadFor(d.launchpad).pool;
+            const results = await Promise.allSettled(wallets.map(async (wallet, i) => {
+              const account = privateKeyToAccount(wallet.key);
+              const hash = await walletFor(account).sendTransaction({ to: pool.router, value: amounts[i]!, data: encodeWalletBuy(token, pool, amounts[i]!, p.minOuts[i]!, account.address, deadlineIn(300)) });
+              const receipt = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
+              if (receipt.status !== 'success') throw new Error(`Wallet ${i + 1} buy reverted`);
+              return hash;
+            }));
+            const failed = results.flatMap((result, i) => result.status === 'rejected' ? [i + 1] : []);
+            await set({ separateBuyHashes: results.map(result => result.status === 'fulfilled' ? result.value : null), separateBuyFailed: failed });
+          }
+        }
       } catch (err) {
         if (!launch.txHash) await set({ status: 'failed' });
         throw err;
@@ -282,7 +337,7 @@ export class Engine {
       devBuy: d.devBuy,
       pool: pad.pool,
       wallets,
-      amounts: wallets.map(() => d.eachBuy),
+      amounts: wallets.map((_, i) => d.walletBuys?.[i] ?? d.eachBuy),
       minOuts,
       feeTo: FEE_WALLET ?? dev,
       fee,

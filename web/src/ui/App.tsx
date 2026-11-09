@@ -207,13 +207,14 @@ const amountOk = (s: string) => /^\d*\.?\d+$/.test(s.trim());
 const feePresets = [1, 2, 3, 5, 10] as const;
 
 function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; balance: bigint | null; onLaunched: (id: string) => void; goWallet: () => void }) {
-  const [f, setF] = useState({ launchpad: 'montra' as LaunchpadId, name: '', symbol: '', image: '', description: '', x: '', telegram: '', website: '', devBuy: '0.5', wallets: 5, eachBuy: '0.2', montraFeePct: 1, buyFeePct: '2', sellFeePct: '2' });
+  const [f, setF] = useState({ launchpad: 'montra' as LaunchpadId, name: '', symbol: '', image: '', description: '', x: '', telegram: '', website: '', devBuy: '0.5', wallets: 5, eachBuy: '0.2', buyMode: 'bundle' as 'bundle' | 'separate', montraFeePct: 1, buyFeePct: '2', sellFeePct: '2' });
   const [preview, setPreview] = useState<Preview | null>(null);
   const [state, setState] = useState<'idle' | 'simulating' | 'launching'>('idle');
   const [err, setErr] = useState('');
   const [sentHash, setSentHash] = useState<Hex | null>(null);
   const [source, setSource] = useState<'fresh' | 'mine'>('fresh');
   const [picked, setPicked] = useState<Address[]>([]);
+  const [walletBuys, setWalletBuys] = useState<string[]>(Array(MAX_WALLETS).fill('0.2'));
   const [imageUploading, setImageUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mine = engine.wallets().filter((w) => w.address !== engine.dev.address);
@@ -248,22 +249,22 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
 
   const problems = useMemo(() => {
     const p: string[] = [];
-    if (f.name.trim().length < 2 || (f.launchpad === 'elyspump' && f.name.trim().length > 24)) p.push('name');
-    if (!(f.launchpad === 'elyspump' ? /^[A-Z0-9]{2,8}$/ : /^[A-Z0-9]{2,10}$/).test(f.symbol)) p.push('ticker');
+    if (f.name.trim().length < 2 || (f.launchpad !== 'montra' && f.name.trim().length > 24)) p.push('name');
+    if (!(f.launchpad !== 'montra' ? /^[A-Z0-9]{2,8}$/ : /^[A-Z0-9]{2,10}$/).test(f.symbol)) p.push('ticker');
     if (f.image && !/^(https:\/\/|ipfs:\/\/)\S+$/.test(f.image)) p.push('image link');
     if (f.launchpad === 'montra' && !MONTRA_FEE_TIERS.some((tier) => tier.pct === f.montraFeePct)) p.push('Montra trading fee');
-    if (f.launchpad === 'elyspump' && (![f.buyFeePct, f.sellFeePct].every(v => /^\d{1,2}(\.\d{1,2})?$/.test(v) && Number(v) <= 10))) p.push('ElysPump taxes');
+    if ((f.launchpad === 'kleos' || f.launchpad === 'elyspump') && (![f.buyFeePct, f.sellFeePct].every(v => /^\d{1,2}(\.\d{1,2})?$/.test(v) && Number(v) >= (f.launchpad === 'kleos' ? 1 : 0) && Number(v) <= 10))) p.push(`${launchpadFor(f.launchpad).name} taxes`);
     if (!amountOk(f.devBuy)) p.push('dev buy');
-    if (!amountOk(f.eachBuy) || Number(f.eachBuy) < 0.001) p.push('HYPE per wallet');
+    if (walletBuys.slice(0, count).some(v => !amountOk(v) || Number(v) < 0.001)) p.push('HYPE for each wallet');
     if (count < 1) p.push('bundle wallets');
     return p;
-  }, [f, count]);
+  }, [f, count, walletBuys]);
 
   const draft = (): Draft => ({
     launchpad: f.launchpad,
     montraCategory: MONTRA_FEE_TIERS.find((tier) => tier.pct === f.montraFeePct)?.category ?? -1,
-    buyFeeBps: f.launchpad === 'elyspump' ? Math.round(Number(f.buyFeePct) * 100) : 0,
-    sellFeeBps: f.launchpad === 'elyspump' ? Math.round(Number(f.sellFeePct) * 100) : 0,
+    buyFeeBps: f.launchpad === 'kleos' || f.launchpad === 'elyspump' ? Math.round(Number(f.buyFeePct) * 100) : 0,
+    sellFeeBps: f.launchpad === 'kleos' || f.launchpad === 'elyspump' ? Math.round(Number(f.sellFeePct) * 100) : 0,
     name: f.name.trim(),
     symbol: f.symbol,
     image: f.image.trim(),
@@ -274,6 +275,8 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
     devBuy: parseEther(f.devBuy.trim()),
     wallets: count,
     eachBuy: parseEther(f.eachBuy.trim()),
+    walletBuys: walletBuys.slice(0, count).map(v => parseEther(v.trim())),
+    buyMode: f.buyMode,
     useWallets: source === 'mine' ? picked : undefined,
   });
 
@@ -283,8 +286,9 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
     try {
       const p = await engine.preview(draft());
       // Check % buy limits before showing the preview
-      if (p.draft.devBuy > 0n && p.devPct > MAX_DEV_PCT) {
-        setErr(`Your dev buy would get ${p.devPct.toFixed(2)}% of supply — the max is ${MAX_DEV_PCT}%. Lower the dev buy amount and simulate again.`);
+      const maxDevPct = p.draft.launchpad === 'kleos' ? 5 : MAX_DEV_PCT;
+      if (p.draft.devBuy > 0n && p.devPct > maxDevPct) {
+        setErr(`Your dev buy would get ${p.devPct.toFixed(2)}% of supply — the max is ${maxDevPct}%. Lower the dev buy amount and simulate again.`);
         setPreview(null);
         return;
       }
@@ -308,7 +312,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
     setState('launching');
     try {
       const l = await engine.launchToken(preview, setSentHash);
-      if (l.status === 'failed') setErr('The launch transaction reverted. Your HYPE was not spent, only gas');
+      if (l.status === 'failed') setErr(l.buyMode === 'separate' ? 'Launch reverted. Funded bundle wallets still hold their HYPE; export their keys from Wallets to recover it.' : 'The launch transaction reverted. Your HYPE was not spent, only gas');
       onLaunched(l.id);
     } catch (e) {
       setErr(`Launch failed: ${errText(e)}`);
@@ -317,7 +321,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
     }
   };
 
-  const spend = (amountOk(f.devBuy) ? Number(f.devBuy) : 0) + (amountOk(f.eachBuy) ? Number(f.eachBuy) : 0) * count;
+  const spend = (amountOk(f.devBuy) ? Number(f.devBuy) : 0) + walletBuys.slice(0, count).reduce((sum, v) => sum + (amountOk(v) ? Number(v) : 0), 0);
   const fee = (Number(feeFor(10n ** 18n)) / 1e18) * spend; // the fee rate, applied to the spend
 
   return (
@@ -332,13 +336,12 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
             <div className="secondary" style={{ fontSize: 13 }}>Launch on</div>
             <h2>{pad.name}</h2>
           </div>
-          <span className="launch-available">Elysium</span>
         </div>
         <div className="launchpad-options" role="radiogroup" aria-label="Launchpad">
           {Object.values(LAUNCHPADS).map((option) => (
             <button key={option.id} type="button" role="radio" aria-checked={f.launchpad === option.id} className={`launchpad-option ${f.launchpad === option.id ? 'selected' : ''}`} disabled={state !== 'idle' || imageUploading} onClick={() => set('launchpad', option.id)}>
-              <strong>{option.name}</strong>
-              <span>{option.id === 'montra' ? 'Choose one fee for buys and sells' : 'Choose buy and sell tax · 70% creator share'}</span>
+              <span className="launchpad-option-title"><img src={`/launchpads/${option.id}.${option.id === 'montra' ? 'svg' : 'png'}`} alt="" /><strong>{option.name}</strong></span>
+              <span className="launchpad-option-detail">{option.id === 'montra' ? 'One fee for buys and sells' : option.id === 'kleos' ? 'Choose buy and sell tax · 80% creator share' : option.id === 'perpme' ? '1% pool fee · no transfer tax' : option.id === 'pangea' ? '1% hook fee · 40 HYPE opening cap' : 'Choose buy and sell tax · 70% creator share'}</span>
             </button>
           ))}
         </div>
@@ -359,11 +362,11 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
             <div className="row-2">
               <label className="field">
                 <span>Name</span>
-                <input className="input" value={f.name} maxLength={f.launchpad === 'elyspump' ? 24 : 32} placeholder="Elysium Frog" onChange={(e) => set('name', e.target.value)} />
+                <input className="input" value={f.name} maxLength={f.launchpad !== 'montra' ? 24 : 32} placeholder="Elysium Frog" onChange={(e) => set('name', e.target.value)} />
               </label>
               <label className="field">
                 <span>Ticker</span>
-                <input className="input mono" value={f.symbol} maxLength={f.launchpad === 'elyspump' ? 8 : 10} placeholder="EFROG" onChange={(e) => set('symbol', e.target.value.replace(/^\$/, '').toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
+                <input className="input mono" value={f.symbol} maxLength={f.launchpad !== 'montra' ? 8 : 10} placeholder="EFROG" onChange={(e) => set('symbol', e.target.value.replace(/^\$/, '').toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
               </label>
             </div>
             <label className="field">
@@ -422,7 +425,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
           </fieldset>
 
           <fieldset disabled={state !== 'idle' || imageUploading}>
-            <legend>Trading tax</legend>
+            <legend>{f.launchpad === 'perpme' || f.launchpad === 'pangea' ? 'Trading fee' : 'Trading tax'}</legend>
             {f.launchpad === 'montra' ? (
               <div className="fee-choice">
                 <span className="fee-choice-label">Buy and sell · {f.montraFeePct}%</span>
@@ -431,6 +434,10 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
                 </div>
                 <p className="note">Montra uses the same pool fee for buys and sells.</p>
               </div>
+            ) : f.launchpad === 'perpme' ? (
+              <p className="note">PerpMe opens a HYPE pool with a 1% fee on buys and sells. There is no transfer tax; 80% of the quote-side pool fees go to your dev wallet.</p>
+            ) : f.launchpad === 'pangea' ? (
+              <p className="note">Pangea opens a HYPE pool at a 40 HYPE starting market cap. Its hook takes a 1% trading fee, with 80% going to your dev wallet.</p>
             ) : (
               <>
                 <div className="row-2">
@@ -440,18 +447,18 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
                       <div className="fee-presets" role="group" aria-label={key === 'buyFeePct' ? 'Buy tax' : 'Sell tax'}>
                         {feePresets.map((pct) => <button key={pct} type="button" className="fee-preset" aria-pressed={Number(f[key]) === pct} onClick={() => set(key, String(pct))}>{pct}%</button>)}
                       </div>
-                      <label className="fee-custom"><span>Custom (0–10%)</span><span className="input-suffix"><input className="input mono" inputMode="decimal" value={f[key]} onChange={(e) => set(key, e.target.value)} /><em>%</em></span></label>
+                      <label className="fee-custom"><span>Custom ({f.launchpad === 'kleos' ? '1' : '0'}–10%)</span><span className="input-suffix"><input className="input mono" inputMode="decimal" value={f[key]} onChange={(e) => set(key, e.target.value)} /><em>%</em></span></label>
                     </div>
                   ))}
                 </div>
-                <p className="note">ElysPump keeps 30% of trading fees; your dev wallet receives the other 70%.</p>
+                <p className="note">{f.launchpad === 'kleos' ? 'Kleos takes 20% of the tax; your dev wallet receives the other 80%.' : 'ElysPump keeps 30% of trading fees; your dev wallet receives the other 70%.'}</p>
               </>
             )}
           </fieldset>
 
           <fieldset disabled={state !== 'idle' || imageUploading}>
             <legend>Buys</legend>
-            <p className="note">Myrimdon checks the buy size: up to {MAX_DEV_PCT}% for dev and {MAX_WALLET_PCT}% per bundle wallet. These aren't token-wide holding limits.</p>
+            <p className="note">Myrimdon checks the buy size: up to {f.launchpad === 'kleos' ? 5 : MAX_DEV_PCT}% for dev and {MAX_WALLET_PCT}% per bundle wallet. These aren't token-wide holding limits.</p>
             <div className="row-2">
               <label className="field">
                 <span>Dev buy</span>
@@ -460,13 +467,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
                   <em>HYPE</em>
                 </span>
               </label>
-              <label className="field">
-                <span>Per wallet</span>
-                <span className="input-suffix">
-                  <input className="input mono" inputMode="decimal" value={f.eachBuy} onChange={(e) => set('eachBuy', e.target.value)} />
-                  <em>HYPE</em>
-                </span>
-              </label>
+              <div className="field"><span>Bundle wallet buys</span><small>Set each amount below</small></div>
             </div>
             <div className="field">
               <span>
@@ -479,7 +480,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
               {source === 'fresh' ? (
                 <>
                   <input className="range" type="range" min={1} max={MAX_WALLETS} value={f.wallets} onChange={(e) => set('wallets', Number(e.target.value))} />
-                  <small>{count + 1} wallets buy in one launch transaction, including dev.</small>
+                  <small>{count + 1} wallets selected, including dev.</small>
                 </>
               ) : mine.length === 0 ? (
                 <small>No other wallets yet. Import or make some on the Wallet page</small>
@@ -494,9 +495,25 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
                       </label>
                     ))}
                   </div>
-                  <small>Pick up to {MAX_WALLETS}. Each buys from your dev wallet's HYPE, so they don't need funds of their own</small>
+                  <small>Pick up to {MAX_WALLETS}. Myrimdon funds each wallet from your dev wallet before launch.</small>
                 </>
               )}
+            </div>
+            <div className="wallet-buy-list">
+              {Array.from({ length: count }, (_, i) => (
+                <label className="wallet-buy-row" key={source === 'mine' ? picked[i] : i}>
+                  <span>{source === 'mine' ? (mine.find(w => w.address === picked[i])?.label ?? `Wallet ${i + 1}`) : `Wallet ${i + 1}`}</span>
+                  <span className="input-suffix"><input className="input mono" inputMode="decimal" aria-label={`Wallet ${i + 1} buy amount`} value={walletBuys[i] ?? '0.2'} onChange={(e) => { const value = e.target.value; setWalletBuys(a => a.map((v, j) => j === i ? value : v)); setPreview(null); }} /><em>HYPE</em></span>
+                </label>
+              ))}
+            </div>
+            <div className="field">
+              <span>How bundle wallets buy</span>
+              <div className="segmented" role="radiogroup" aria-label="Buy mode">
+                <button type="button" role="radio" aria-checked={f.buyMode === 'bundle'} className={f.buyMode === 'bundle' ? 'on' : ''} onClick={() => set('buyMode', 'bundle')}>Same transaction</button>
+                <button type="button" role="radio" aria-checked={f.buyMode === 'separate'} className={f.buyMode === 'separate' ? 'on' : ''} onClick={() => set('buyMode', 'separate')}>Separate wallet buys</button>
+              </div>
+              <small>{f.buyMode === 'bundle' ? 'All buys land together with the launch. Trade charts may show dev as buyer.' : 'Wallets are funded first, then each wallet sends its own buy after dev launches. Other trades can get in first; buys may fail if price moves. Wallet funding remains visible on-chain.'}</small>
             </div>
           </fieldset>
 
@@ -581,12 +598,13 @@ function PreviewBody({ p, dev }: { p: Preview; dev: Address }) {
           </div>
         </div>
       </div>
-      <RankList rows={rows} block={blockFmt(p.block)} />
+      <RankList rows={rows} block={d.buyMode === 'separate' ? undefined : blockFmt(p.block)} />
       <dl className="costs">
         <div><dt>Launchpad</dt><dd>{launchpadFor(d.launchpad).name}</dd></div>
-        <div><dt>Trading tax</dt><dd>{d.launchpad === 'montra' ? `${MONTRA_FEE_TIERS.find((tier) => tier.category === d.montraCategory)?.pct ?? 1}% buy and sell` : `${d.buyFeeBps / 100}% buy · ${d.sellFeeBps / 100}% sell`}</dd></div>
+        <div><dt>Wallet buys</dt><dd>{d.buyMode === 'separate' ? 'Separate after launch' : 'Same transaction'}</dd></div>
+        <div><dt>Trading fee</dt><dd>{d.launchpad === 'montra' ? `${MONTRA_FEE_TIERS.find((tier) => tier.category === d.montraCategory)?.pct ?? 1}% buy and sell` : d.launchpad === 'perpme' ? '1% pool fee · no tax' : d.launchpad === 'pangea' ? '1% hook fee' : `${d.buyFeeBps / 100}% buy · ${d.sellFeeBps / 100}% sell`}</dd></div>
         <div><dt>Dev buy</dt><dd className="mono">{hype(d.devBuy)} HYPE</dd></div>
-        <div><dt>Per bundle wallet</dt><dd className="mono">{hype(d.eachBuy)} HYPE × {d.wallets}</dd></div>
+        {d.walletBuys?.map((amount, i) => <div key={i}><dt>Wallet {i + 1} buy</dt><dd className="mono">{hype(amount)} HYPE</dd></div>)}
         <div><dt>Buys</dt><dd className="mono">{hype(p.spend)} HYPE</dd></div>
         {p.fee > 0n && (<div><dt>Myrimdon fee</dt><dd className="mono">{hype(p.fee)} HYPE</dd></div>)}
         <div><dt>Gas, at most</dt><dd className="mono">{hype(p.gasCost)} HYPE</dd></div>
@@ -594,8 +612,8 @@ function PreviewBody({ p, dev }: { p: Preview; dev: Address }) {
         <div><dt>Dev wallet balance</dt><dd className="mono">{hype(p.balance)} HYPE</dd></div>
       </dl>
       <p className="note" style={{ marginTop: 12 }}>
-        Simulated at blk {blockFmt(p.block)}. Token address {short(p.token)}. Minimum tokens received: 95% of the simulated amount.
-        All buys execute through your dev wallet — tokens go to each bundle wallet directly.
+        Simulated at blk {blockFmt(p.block)}. Token address {short(p.token)}. {d.launchpad === 'pangea' ? 'Bundle buys accept at least 95% of the simulated tokens; Pangea sets the dev buy in its launch.' : 'Minimum tokens received: 95% of the simulated amount.'}
+        {d.buyMode === 'separate' ? 'Wallet shares are estimates from a same-transaction simulation. Separate buys happen after launch, so price and shares can change; buys can fail. Each wallet sends its own transaction.' : 'All buys execute through your dev wallet — tokens go to each bundle wallet directly.'}
       </p>
     </>
   );
@@ -646,8 +664,9 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string; hash?: Hex } | null>(null);
   const [showKeys, setShowKeys] = useState(false);
-  // Wallet sell picker: null = not open; otherwise tracks which wallets are selected
-  const [sellPick, setSellPick] = useState<{ pct: number; selected: boolean[] } | null>(null);
+  const [sellSelected, setSellSelected] = useState<boolean[]>(() => [false, ...(l?.wallets ?? []).map(() => true)]);
+  const [sellPct, setSellPct] = useState<number | null>(null);
+  useEffect(() => { setSellSelected([false, ...(l?.wallets ?? []).map(() => true)]); setSellPct(null); }, [id]);
   const alive = useRef(true);
 
   const load = useCallback(() => {
@@ -671,11 +690,6 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
     ...l.wallets.map((w, i) => ({ label: `Bundle wallet ${i + 1}`, address: w.address, idx: i })),
   ];
 
-  const openSellPick = (pct: number) => {
-    setSellPick({ pct, selected: pickerWallets.map(w => w.idx !== -1) });
-    setMsg(null);
-  };
-
   const act = async (name: string, fn: () => Promise<{ text: string; hash?: Hex }>) => {
     setBusy(name);
     setMsg(null);
@@ -688,14 +702,14 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
       setMsg({ ok: false, text: errText(e) });
     } finally {
       setBusy(null);
-      setSellPick(null);
+      setSellPct(null);
     }
   };
 
   const confirmSell = () => {
-    if (!sellPick) return;
-    const { pct, selected } = sellPick;
-    const walletIndices = pickerWallets.filter((_, i) => selected[i]).map((w) => w.idx);
+    if (sellPct === null) return;
+    const pct = sellPct;
+    const walletIndices = pickerWallets.filter((_, i) => sellSelected[i]).map((w) => w.idx);
     act(`sell${pct}`, async () => {
       const r = await engine.sell(l, pct, walletIndices);
       return { text: `Sold ${pct}% from ${walletIndices.length} wallet(s). ${hype(r.received)} HYPE went to the dev wallet.`, hash: r.hash };
@@ -727,7 +741,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
       />
 
       {l.status === 'pending' && <div className="card empty"><p className="note">Waiting for the launch transaction. If you closed the tab while it was sending, check the transaction link.</p></div>}
-      {l.status === 'failed' && <div className="card empty"><p className="note">The launch didn't go through. Your HYPE was not spent beyond gas.</p></div>}
+      {l.status === 'failed' && <div className="card empty"><p className="note">{l.buyMode === 'separate' ? 'The launch did not go through. Any HYPE already funded to bundle wallets remains there. Export their keys from Wallets to recover it.' : 'The launch did not go through. Your HYPE was not spent beyond gas.'}</p></div>}
       {l.status === 'live' && (
         <div className="detail-grid">
           <section className="card holdings">
@@ -737,64 +751,41 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
                 <div className="mono clay" style={{ fontSize: 32, lineHeight: '36px' }}>{st ? `${st.totalPct.toFixed(2)}%` : '…'}</div>
               </div>
               <div style={{ textAlign: 'right' }}>
-                <div className="secondary" style={{ fontSize: 13 }}>Selling all now</div>
+                <div className="secondary" style={{ fontSize: 13 }}>All wallets value</div>
                 <div className="mono" style={{ fontSize: 22, lineHeight: '28px' }}>{st ? (st.sellAllQuote === null ? 'No quote' : `≈ ${hype(st.sellAllQuote)} HYPE`) : '…'}</div>
               </div>
             </div>
-            {st && <RankList rows={st.holdings.map((h) => ({ label: h.label, address: h.address, pct: h.pct }))} block={l.block ? blockFmt(l.block) : undefined} />}
+            {st && <RankList rows={st.holdings.map((h) => ({ label: h.label, address: h.address, pct: h.pct }))} block={l.buyMode === 'separate' ? undefined : l.block ? blockFmt(l.block) : undefined} />}
             {st && st.sellAllQuote === null && (
               <p className="note" style={{ marginTop: 12 }}>
                 The launchpad pool can't quote a sale right now. If the token moved to another exchange, export the keys and sell there.
               </p>
             )}
             <p className="note" style={{ margin: '16px 0 0' }}>
-              The dev wallet sends the bundled buys. Each wallet above holds its own tokens; trade charts may show dev as the buyer.
+              {l.buyMode === 'separate' ? 'Each wallet attempts its own buy after the dev launch. The balances above show what each wallet actually holds.' : 'The dev wallet sends the bundled buys. Each wallet above holds its own tokens; trade charts may show dev as the buyer.'}
             </p>
+            {!!l.separateBuyFailed?.length && <div className="error">Separate buys failed for wallet{l.separateBuyFailed.length > 1 ? 's' : ''} {l.separateBuyFailed.join(', ')}. Their HYPE remains in those wallets. You can export their keys on the Wallet page.</div>}
           </section>
 
           <section className="card actions">
-            {!sellPick ? (
-              <>
-                <h2>Sell tokens</h2>
-                <p className="note">Choose how much to sell, then pick which wallets to sell from.</p>
-                <div className="sell-row">
-                  {[25, 50, 100].map((p) => (
-                    <button key={p} className="btn btn-secondary" disabled={!!busy} onClick={() => openSellPick(p)}>
-                      {p}%
-                    </button>
-                  ))}
+            <h2>Sell tokens</h2>
+            <p className="note">Choose the wallets to sell from. Dev is off by default. Sale proceeds go to dev.</p>
+            <div className="sell-wallet-list">
+              {pickerWallets.map((w, i) => (
+                <div className="sell-wallet-row" key={w.address}>
+                  <label className="sell-wallet-check">
+                    <input type="checkbox" disabled={!!busy} checked={sellSelected[i] ?? false} onChange={() => { setSellSelected(s => s.map((v, j) => j === i ? !v : v)); setSellPct(null); }} />
+                    <span>{w.label}</span>
+                  </label>
+                  <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => { setSellSelected(pickerWallets.map((_, j) => j === i)); setSellPct(null); }}>Only this</button>
                 </div>
-              </>
-            ) : (
-              <>
-                <h2>Sell {sellPick.pct}% — choose wallets</h2>
-                <p className="note">Select the wallets to sell from. The dev wallet is excluded by default. Proceeds go to the dev wallet.</p>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {pickerWallets.map((w, i) => (
-                    <label key={w.address} className="pick-row" style={{ cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        disabled={!!busy}
-                        checked={sellPick.selected[i] ?? false}
-                        onChange={() => setSellPick((s) => s ? { ...s, selected: s.selected.map((v, j) => j === i ? !v : v) } : s)}
-                      />
-                      <span>{w.label}</span>
-                      <span className="mono muted">{short(w.address)}</span>
-                    </label>
-                  ))}
-                </div>
-                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                  <button
-                    className="btn btn-danger"
-                    disabled={!!busy || !sellPick.selected.some(Boolean)}
-                    onClick={() => void confirmSell()}
-                  >
-                    {busy?.startsWith('sell') ? 'Selling…' : `Confirm sell ${sellPick.pct}%`}
-                  </button>
-                  <button className="btn btn-ghost" disabled={!!busy} onClick={() => setSellPick(null)}>Cancel</button>
-                </div>
-              </>
-            )}
+              ))}
+            </div>
+            <p className="note">Sell {sellSelected.filter(Boolean).length} selected wallet{sellSelected.filter(Boolean).length === 1 ? '' : 's'}:</p>
+            <div className="sell-row">
+              {[25, 50, 100].map((p) => <button key={p} className={`btn ${sellPct === p ? 'btn-clay' : 'btn-secondary'}`} disabled={!!busy || !sellSelected.some(Boolean)} onClick={() => { setSellPct(p); setMsg(null); }}>{p}%</button>)}
+            </div>
+            {sellPct !== null && <button className="btn btn-danger" disabled={!!busy || !sellSelected.some(Boolean)} onClick={() => void confirmSell()}>{busy?.startsWith('sell') ? 'Selling…' : `Confirm: sell ${sellPct}% of selected`}</button>}
             <hr className="hairline" />
             <button className="btn btn-secondary" disabled={!!busy} onClick={() => void act('collect', async () => ({ text: "Moved every bundle wallet's tokens to your dev wallet", hash: await engine.collect(l) }))}>
               <ArrowDownToLine size={16} strokeWidth={1.5} /> {busy === 'collect' ? 'Collecting…' : 'Collect to dev wallet'}

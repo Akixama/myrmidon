@@ -52,6 +52,21 @@ export const encodeSweepFor = (token: Address, amount: bigint, to: Address, sig:
 export const encodeExecute = (calls: { target: Address; value: bigint; data: Hex }[]): Hex =>
   encodeFunctionData({ abi: kitAbi, functionName: 'execute', args: [calls] });
 
+/** Native HYPE buy sent by the recipient wallet itself through the v4 Universal Router. */
+export function encodeWalletBuy(token: Address, pool: Pool, amount: bigint, minOut: bigint, recipient: Address, deadline: bigint): Hex {
+  const exactIn = encodeAbiParameters(
+    parseAbiParameters('((address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks) key,bool zeroForOne,uint128 amountIn,uint128 amountOutMinimum,bytes hookData) params'),
+    [{ key: { currency0: '0x0000000000000000000000000000000000000000', currency1: token, fee: pool.fee, tickSpacing: pool.tickSpacing, hooks: pool.hooks }, zeroForOne: true, amountIn: amount, amountOutMinimum: minOut, hookData: '0x' }],
+  );
+  const settle = encodeAbiParameters(parseAbiParameters('address,uint256'), ['0x0000000000000000000000000000000000000000', amount]);
+  const take = encodeAbiParameters(parseAbiParameters('address,address,uint256'), [token, recipient, 0n]);
+  const input = encodeAbiParameters(parseAbiParameters('bytes,bytes[]'), ['0x060c0e', [exactIn, settle, take]]);
+  return encodeFunctionData({
+    abi: [{ type: 'function', name: 'execute', stateMutability: 'payable', inputs: [{ name: 'commands', type: 'bytes' }, { name: 'inputs', type: 'bytes[]' }, { name: 'deadline', type: 'uint256' }], outputs: [] }],
+    functionName: 'execute', args: ['0x10', [input], deadline],
+  });
+}
+
 export const decodeExecute = (data: Hex): Hex[] => decodeFunctionResult({ abi: kitAbi, functionName: 'execute', data }) as Hex[];
 
 /** Same digest as KitAccount.controllerDigest. */
