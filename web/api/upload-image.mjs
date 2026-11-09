@@ -1,9 +1,10 @@
-// Vercel Node function. PINATA_JWT is server-only; never use a VITE_ prefix.
+// Vercel Node function. The Blob token is server-only; never use a VITE_ prefix.
+import { put } from '@vercel/blob';
 export const config = { api: { bodyParser: false } };
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'POST') return res.status(405).json({ error: 'Use POST' });
-  if (!process.env.PINATA_JWT) return res.status(503).json({ error: 'Image storage needs to be connected by the site owner (PINATA_JWT on Vercel).' });
+  if (!process.env.BLOB_READ_WRITE_TOKEN) return res.status(503).json({ error: 'Image storage needs to be connected by the site owner.' });
   const origin = req.headers.origin;
   let sameOrigin = false;
   try { sameOrigin = !!origin && new URL(origin).host === req.headers.host; } catch { /* malformed origin */ }
@@ -24,16 +25,11 @@ export default async function handler(req, res) {
       : mime === 'image/gif' ? /^GIF8[79]a$/.test(bytes.subarray(0, 6).toString())
       : bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP';
     if (!size || !signature) return res.status(415).json({ error: 'The file is not a supported image' });
-    const body = new FormData();
-    body.append('network', 'public');
-    body.append('file', new Blob([bytes], { type: mime }), `token.${extensions[mime]}`);
-    const upstream = await fetch('https://uploads.pinata.cloud/v3/files', {
-      method: 'POST', headers: { Authorization: `Bearer ${process.env.PINATA_JWT}` }, body,
-      signal: AbortSignal.timeout(25000),
+    const blob = await put(`tokens/token.${extensions[mime]}`, bytes, {
+      access: 'public', addRandomSuffix: true, contentType: mime,
+      token: process.env.BLOB_READ_WRITE_TOKEN,
     });
-    if (!upstream.ok) return res.status(502).json({ error: 'Image storage rejected the upload. Please try again or check storage configuration.' });
-    const data = await upstream.json();
-    if (!data.data?.cid || !/^[a-zA-Z0-9]+$/.test(data.data.cid)) throw new Error('Invalid CID');
-    return res.status(200).json({ url: `ipfs://${data.data.cid}` });
+    if (!blob.url?.startsWith('https://')) throw new Error('Invalid storage URL');
+    return res.status(200).json({ url: blob.url });
   } catch { return res.status(502).json({ error: 'Image upload failed. Please try again.' }); }
 }
