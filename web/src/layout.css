@@ -506,27 +506,13 @@
   font-size: 12px;
   white-space: nowrap;
 }
-.launch-tech,
 .optional-links {
   font-size: 13px;
   color: var(--text-2);
 }
-.launch-tech {
-  border-top: 1px solid var(--line);
-  margin-top: 16px;
-  padding-top: 12px;
-}
-.launch-tech summary,
 .optional-links summary {
   cursor: pointer;
   width: fit-content;
-}
-.launch-tech .costs {
-  min-width: 0;
-}
-.launch-tech .costs dd {
-  text-align: right;
-  overflow-wrap: anywhere;
 }
 .optional-links .row-3 {
   margin-top: 16px;

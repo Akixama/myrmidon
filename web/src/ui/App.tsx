@@ -342,17 +342,6 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
             </button>
           ))}
         </div>
-        <details className="launch-tech">
-          <summary>Contract and token details</summary>
-          <dl className="costs">
-            <div><dt>Token supply</dt><dd>1 billion · 18 decimals</dd></div>
-            <div><dt>Creator / fee recipient</dt><dd><CopyText text={engine.dev.address} /></dd></div>
-            <div><dt>Factory</dt><dd><a href={addressUrl(pad.factory)} target="_blank" rel="noreferrer">{short(pad.factory)}</a></dd></div>
-            <div><dt>Pool hook</dt><dd><CopyText text={pad.pool.hooks} /></dd></div>
-            <div><dt>Trading fee</dt><dd>{f.launchpad === 'montra' ? `${f.montraFeePct}% buy and sell` : `${f.buyFeePct}% buy · ${f.sellFeePct}% sell`}</dd></div>
-            <div><dt>Buy protection</dt><dd>5% slippage tolerance</dd></div>
-          </dl>
-        </details>
       </section>
       <div className="launch-grid">
         <form
