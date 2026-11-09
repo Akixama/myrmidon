@@ -64,7 +64,7 @@ function Gate({ onReady }: { onReady: (e: Engine) => void }) {
     }
   };
 
-  const title = mode === 'create' ? 'Create your dev wallet' : mode === 'restore' ? 'Restore from backup' : 'Unlock Myrmidon';
+  const title = mode === 'create' ? 'Create your dev wallet' : mode === 'restore' ? 'Restore from backup' : 'Unlock Myrimidon';
   return (
     <div className="gate">
       <a href="#/" className="gate-logo">
@@ -451,7 +451,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
 
           <fieldset disabled={state !== 'idle' || imageUploading}>
             <legend>Buys</legend>
-            <p className="note">Myrmidon checks the buy size: up to {MAX_DEV_PCT}% for dev and {MAX_WALLET_PCT}% per bundle wallet. These aren't token-wide holding limits.</p>
+            <p className="note">Myrimidon checks the buy size: up to {MAX_DEV_PCT}% for dev and {MAX_WALLET_PCT}% per bundle wallet. These aren't token-wide holding limits.</p>
             <div className="row-2">
               <label className="field">
                 <span>Dev buy</span>
@@ -588,7 +588,7 @@ function PreviewBody({ p, dev }: { p: Preview; dev: Address }) {
         <div><dt>Dev buy</dt><dd className="mono">{hype(d.devBuy)} HYPE</dd></div>
         <div><dt>Per bundle wallet</dt><dd className="mono">{hype(d.eachBuy)} HYPE × {d.wallets}</dd></div>
         <div><dt>Buys</dt><dd className="mono">{hype(p.spend)} HYPE</dd></div>
-        {p.fee > 0n && (<div><dt>Myrmidon fee</dt><dd className="mono">{hype(p.fee)} HYPE</dd></div>)}
+        {p.fee > 0n && (<div><dt>Myrimidon fee</dt><dd className="mono">{hype(p.fee)} HYPE</dd></div>)}
         <div><dt>Gas, at most</dt><dd className="mono">{hype(p.gasCost)} HYPE</dd></div>
         <div className="costs-total"><dt>Total</dt><dd className="mono">{hype(p.spend + p.fee + p.gasCost)} HYPE</dd></div>
         <div><dt>Dev wallet balance</dt><dd className="mono">{hype(p.balance)} HYPE</dd></div>
@@ -924,7 +924,7 @@ function WalletPage({ engine, balance, onChange }: { engine: Engine; balance: bi
               <label className="field">
                 <span>Private keys, one per line</span>
                 <textarea className="input mono" style={{ height: 96 }} value={importText} spellCheck={false} autoComplete="off" onChange={(e) => setImportText(e.target.value)} placeholder="0x…" />
-                <small>Or pick a keys file, like one exported from Myrmidon. Keys are encrypted with your password and stay in this browser</small>
+                <small>Or pick a keys file, like one exported from Myrimidon. Keys are encrypted with your password and stay in this browser</small>
               </label>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button className="btn btn-primary" disabled={!importText.trim() || !!busy} onClick={() => void doImport(importText)}>
@@ -953,7 +953,7 @@ function WalletPage({ engine, balance, onChange }: { engine: Engine; balance: bi
               </div>
             ))}
           </div>
-          <p className="note">Any wallet here can be the dev wallet that launches, or a bundle wallet in a launch. Launching points a dev wallet at the Myrmidon contract through EIP-7702. It keeps working as a normal wallet everywhere else.</p>
+          <p className="note">Any wallet here can be the dev wallet that launches, or a bundle wallet in a launch. Launching points a dev wallet at the Myrimidon contract through EIP-7702. It keeps working as a normal wallet everywhere else.</p>
         </section>
 
         <section className="card wallet-side">
@@ -985,7 +985,7 @@ function WalletPage({ engine, balance, onChange }: { engine: Engine; balance: bi
           <hr className="hairline" />
           <h2>Backup and export</h2>
           <p className="note">The backup file holds every wallet, encrypted with your password. Download it again after each launch.</p>
-          <button className="btn btn-secondary" onClick={() => download(engine.vault.backupBlob(), `myrmidon-backup-${new Date().toISOString().slice(0, 10)}.json`)}>
+          <button className="btn btn-secondary" onClick={() => download(engine.vault.backupBlob(), `myrimidon-backup-${new Date().toISOString().slice(0, 10)}.json`)}>
             <Download size={16} strokeWidth={1.5} /> Download backup
           </button>
           {!confirmExport ? (
@@ -996,7 +996,7 @@ function WalletPage({ engine, balance, onChange }: { engine: Engine; balance: bi
             <div className="import-box">
               <p className="note" style={{ margin: 0 }}>This saves every private key unencrypted: your wallets and every launch's bundle wallets. Anyone who gets the file controls them.</p>
               <div style={{ display: 'flex', gap: 8 }}>
-                <button className="btn btn-danger" onClick={() => { download(new Blob([engine.exportKeysText()], { type: 'text/plain' }), `myrmidon-keys-${new Date().toISOString().slice(0, 10)}.txt`); setConfirmExport(false); }}>
+                <button className="btn btn-danger" onClick={() => { download(new Blob([engine.exportKeysText()], { type: 'text/plain' }), `myrimidon-keys-${new Date().toISOString().slice(0, 10)}.txt`); setConfirmExport(false); }}>
                   Download keys file
                 </button>
                 <button className="btn btn-ghost" onClick={() => setConfirmExport(false)}>Cancel</button>

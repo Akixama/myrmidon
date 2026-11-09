@@ -33,7 +33,7 @@ export interface StoredLaunch {
   dev?: Address; // the dev wallet that launched it (older launches: the first wallet)
 }
 
-/** A wallet the user keeps here: made by Myrmidon or imported by private key. */
+/** A wallet the user keeps here: made by Myrimidon or imported by private key. */
 export interface SavedWallet {
   address: Address;
   key: Hex;
@@ -113,9 +113,9 @@ export class Vault {
     try {
       s = JSON.parse(text) as Sealed;
     } catch {
-      throw new Error("That file isn't a Myrmidon backup");
+      throw new Error("That file isn't a Myrimidon backup");
     }
-    if (s.app !== 'myrmidon' || s.v !== 1) throw new Error("That file isn't a Myrmidon backup");
+    if (s.app !== 'myrmidon' || s.v !== 1) throw new Error("That file isn't a Myrimidon backup");
     const salt = unb64(s.salt);
     const key = await deriveKey(password, salt);
     let plain: ArrayBuffer;

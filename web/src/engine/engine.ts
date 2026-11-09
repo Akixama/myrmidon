@@ -139,7 +139,7 @@ export class Engine {
 
   /** Every key in this browser as plain text: dev wallets, then each launch's bundle wallets. */
   exportKeysText(): string {
-    const lines = ['# Myrmidon wallet keys. Anyone with a key controls that wallet.', `# Exported ${new Date().toISOString()}`, '', '# Your wallets'];
+    const lines = ['# Myrimidon wallet keys. Anyone with a key controls that wallet.', `# Exported ${new Date().toISOString()}`, '', '# Your wallets'];
     for (const w of this.vault.data.wallets) lines.push(`${w.label}\t${w.address}\t${w.key}`);
     for (const l of this.launches()) {
       lines.push('', `# $${l.symbol} (${l.name}) bundle wallets`);
@@ -204,8 +204,8 @@ export class Engine {
     const bals = rets.slice(1, 1 + holders.length).map(num);
     const supply = num(rets[1 + holders.length]!);
     if (supply <= 0n) throw new Error('Unable to verify token supply');
-    if (bals[0]! * 100n > supply * BigInt(MAX_DEV_PCT)) throw new Error(`Dev buy exceeds the Myrmidon ${MAX_DEV_PCT}% supply limit. Lower the amount`);
-    if (bals.slice(1).some(b => b * 100n > supply * BigInt(MAX_WALLET_PCT))) throw new Error(`A bundle buy exceeds the Myrmidon ${MAX_WALLET_PCT}% supply limit. Lower the per-wallet amount`);
+    if (bals[0]! * 100n > supply * BigInt(MAX_DEV_PCT)) throw new Error(`Dev buy exceeds the Myrimidon ${MAX_DEV_PCT}% supply limit. Lower the amount`);
+    if (bals.slice(1).some(b => b * 100n > supply * BigInt(MAX_WALLET_PCT))) throw new Error(`A bundle buy exceeds the Myrimidon ${MAX_WALLET_PCT}% supply limit. Lower the per-wallet amount`);
     const [balance, fees, block] = await Promise.all([this.balance(dev.address), client.estimateFeesPerGas(), client.getBlockNumber()]);
     // ElysPump's direct launch alone used ~1.41M gas in a recent receipt; allow
     // additional room for KitAccount and every bundled swap.

@@ -8,7 +8,7 @@ export default async function handler(req, res) {
   const origin = req.headers.origin;
   let sameOrigin = false;
   try { sameOrigin = !!origin && new URL(origin).host === req.headers.host; } catch { /* malformed origin */ }
-  if (!sameOrigin) return res.status(403).json({ error: 'Upload from the Myrmidon website' });
+  if (!sameOrigin) return res.status(403).json({ error: 'Upload from the Myrimidon website' });
   const mime = req.headers['content-type'];
   const extensions = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
   if (!extensions[mime]) return res.status(415).json({ error: 'Choose PNG, JPG, GIF or WebP' });
