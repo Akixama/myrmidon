@@ -37,6 +37,7 @@ const BIG = parseEther('1000000');
 
 export interface Draft extends TokenInfo {
   launchpad: LaunchpadId;
+  montraCategory: number;
   buyFeeBps: number;
   sellFeeBps: number;
   devBuy: bigint;
@@ -188,7 +189,7 @@ export class Engine {
     const salt = newSalt(d.symbol);
     const launchData = (devMinOut: bigint) => d.launchpad === 'elyspump'
       ? encodeElysPumpLaunch(d, d.devBuy, devMinOut, dev.address, d)
-      : encodeLaunch(d, d.devBuy, devMinOut, dev.address, salt);
+      : encodeLaunch(d, d.devBuy, devMinOut, dev.address, salt, d.montraCategory);
     const addrs = bundle.map((b) => b.account.address);
     const plan = this.plan(dev.address, launchData(0n), d, addrs, addrs.map(() => 0n), fee);
 

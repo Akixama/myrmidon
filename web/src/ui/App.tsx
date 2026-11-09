@@ -1,5 +1,5 @@
 import { ArrowDownToLine, ArrowUpRight, Download, KeyRound, Layers, Link2, Lock, Plus, RefreshCw, Upload, Wallet } from 'lucide-react';
-import { LAUNCHPADS, launchpadFor, type LaunchpadId } from '@core/launchpad';
+import { LAUNCHPADS, MONTRA_FEE_TIERS, launchpadFor, type LaunchpadId } from '@core/launchpad';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isAddress, parseEther, type Address, type Hex } from 'viem';
 import { addressUrl, connectedAddress, fundFromInjected, hasInjectedWallet, txUrl } from '../engine/chain';
@@ -204,9 +204,10 @@ function PageHead({ title, sub, right }: { title: string; sub?: ReactNode; right
 // ---------------------------------------------------------------------------
 
 const amountOk = (s: string) => /^\d*\.?\d+$/.test(s.trim());
+const feePresets = [1, 2, 3, 5, 10] as const;
 
 function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; balance: bigint | null; onLaunched: (id: string) => void; goWallet: () => void }) {
-  const [f, setF] = useState({ launchpad: 'montra' as LaunchpadId, name: '', symbol: '', image: '', description: '', x: '', telegram: '', website: '', devBuy: '0.5', wallets: 5, eachBuy: '0.2', buyFeePct: '2', sellFeePct: '2' });
+  const [f, setF] = useState({ launchpad: 'montra' as LaunchpadId, name: '', symbol: '', image: '', description: '', x: '', telegram: '', website: '', devBuy: '0.5', wallets: 5, eachBuy: '0.2', montraFeePct: 1, buyFeePct: '2', sellFeePct: '2' });
   const [preview, setPreview] = useState<Preview | null>(null);
   const [state, setState] = useState<'idle' | 'simulating' | 'launching'>('idle');
   const [err, setErr] = useState('');
@@ -250,6 +251,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
     if (f.name.trim().length < 2 || (f.launchpad === 'elyspump' && f.name.trim().length > 24)) p.push('name');
     if (!(f.launchpad === 'elyspump' ? /^[A-Z0-9]{2,8}$/ : /^[A-Z0-9]{2,10}$/).test(f.symbol)) p.push('ticker');
     if (f.image && !/^(https:\/\/|ipfs:\/\/)\S+$/.test(f.image)) p.push('image link');
+    if (f.launchpad === 'montra' && !MONTRA_FEE_TIERS.some((tier) => tier.pct === f.montraFeePct)) p.push('Montra trading fee');
     if (f.launchpad === 'elyspump' && (![f.buyFeePct, f.sellFeePct].every(v => /^\d{1,2}(\.\d{1,2})?$/.test(v) && Number(v) <= 10))) p.push('ElysPump taxes');
     if (!amountOk(f.devBuy)) p.push('dev buy');
     if (!amountOk(f.eachBuy) || Number(f.eachBuy) < 0.001) p.push('HYPE per wallet');
@@ -259,6 +261,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
 
   const draft = (): Draft => ({
     launchpad: f.launchpad,
+    montraCategory: MONTRA_FEE_TIERS.find((tier) => tier.pct === f.montraFeePct)?.category ?? -1,
     buyFeeBps: f.launchpad === 'elyspump' ? Math.round(Number(f.buyFeePct) * 100) : 0,
     sellFeeBps: f.launchpad === 'elyspump' ? Math.round(Number(f.sellFeePct) * 100) : 0,
     name: f.name.trim(),
@@ -335,7 +338,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
           {Object.values(LAUNCHPADS).map((option) => (
             <button key={option.id} type="button" role="radio" aria-checked={f.launchpad === option.id} className={`launchpad-option ${f.launchpad === option.id ? 'selected' : ''}`} disabled={state !== 'idle' || imageUploading} onClick={() => set('launchpad', option.id)}>
               <strong>{option.name}</strong>
-              <span>{option.id === 'montra' ? 'Dynamic fee · creator receives fees' : 'Choose buy and sell tax · 70% creator share'}</span>
+              <span>{option.id === 'montra' ? 'Choose one fee for buys and sells' : 'Choose buy and sell tax · 70% creator share'}</span>
             </button>
           ))}
         </div>
@@ -346,7 +349,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
             <div><dt>Creator / fee recipient</dt><dd><CopyText text={engine.dev.address} /></dd></div>
             <div><dt>Factory</dt><dd><a href={addressUrl(pad.factory)} target="_blank" rel="noreferrer">{short(pad.factory)}</a></dd></div>
             <div><dt>Pool hook</dt><dd><CopyText text={pad.pool.hooks} /></dd></div>
-            <div><dt>Trading fee</dt><dd>{f.launchpad === 'montra' ? 'Dynamic · set by the launchpad hook' : `${f.buyFeePct}% buy · ${f.sellFeePct}% sell`}</dd></div>
+            <div><dt>Trading fee</dt><dd>{f.launchpad === 'montra' ? `${f.montraFeePct}% buy and sell` : `${f.buyFeePct}% buy · ${f.sellFeePct}% sell`}</dd></div>
             <div><dt>Buy protection</dt><dd>5% slippage tolerance</dd></div>
           </dl>
         </details>
@@ -429,22 +432,33 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
             </details>
           </fieldset>
 
-          {f.launchpad === 'elyspump' && (
-            <fieldset disabled={state !== 'idle' || imageUploading}>
-              <legend>ElysPump trading tax</legend>
-              <div className="row-2">
-                <label className="field">
-                  <span>Buy tax</span>
-                  <span className="input-suffix"><input className="input mono" inputMode="decimal" value={f.buyFeePct} onChange={(e) => set('buyFeePct', e.target.value)} /><em>%</em></span>
-                </label>
-                <label className="field">
-                  <span>Sell tax</span>
-                  <span className="input-suffix"><input className="input mono" inputMode="decimal" value={f.sellFeePct} onChange={(e) => set('sellFeePct', e.target.value)} /><em>%</em></span>
-                </label>
+          <fieldset disabled={state !== 'idle' || imageUploading}>
+            <legend>Trading tax</legend>
+            {f.launchpad === 'montra' ? (
+              <div className="fee-choice">
+                <span className="fee-choice-label">Buy and sell · {f.montraFeePct}%</span>
+                <div className="fee-presets" role="group" aria-label="Montra trading fee">
+                  {MONTRA_FEE_TIERS.map((tier) => <button key={tier.pct} type="button" className="fee-preset" aria-pressed={f.montraFeePct === tier.pct} onClick={() => set('montraFeePct', tier.pct)}>{tier.pct}%</button>)}
+                </div>
+                <p className="note">Montra uses the same pool fee for buys and sells.</p>
               </div>
-              <p className="note">0–10% each. ElysPump keeps 30%; your dev wallet receives the other 70%.</p>
-            </fieldset>
-          )}
+            ) : (
+              <>
+                <div className="row-2">
+                  {(['buyFeePct', 'sellFeePct'] as const).map((key) => (
+                    <div className="fee-choice" key={key}>
+                      <span className="fee-choice-label">{key === 'buyFeePct' ? 'Buy tax' : 'Sell tax'} · {f[key] || '0'}%</span>
+                      <div className="fee-presets" role="group" aria-label={key === 'buyFeePct' ? 'Buy tax' : 'Sell tax'}>
+                        {feePresets.map((pct) => <button key={pct} type="button" className="fee-preset" aria-pressed={Number(f[key]) === pct} onClick={() => set(key, String(pct))}>{pct}%</button>)}
+                      </div>
+                      <label className="fee-custom"><span>Custom (0–10%)</span><span className="input-suffix"><input className="input mono" inputMode="decimal" value={f[key]} onChange={(e) => set(key, e.target.value)} /><em>%</em></span></label>
+                    </div>
+                  ))}
+                </div>
+                <p className="note">ElysPump keeps 30% of trading fees; your dev wallet receives the other 70%.</p>
+              </>
+            )}
+          </fieldset>
 
           <fieldset disabled={state !== 'idle' || imageUploading}>
             <legend>Buys</legend>
@@ -581,7 +595,7 @@ function PreviewBody({ p, dev }: { p: Preview; dev: Address }) {
       <RankList rows={rows} block={blockFmt(p.block)} />
       <dl className="costs">
         <div><dt>Launchpad</dt><dd>{launchpadFor(d.launchpad).name}</dd></div>
-        {d.launchpad === 'elyspump' && <div><dt>Trading tax</dt><dd>{d.buyFeeBps / 100}% buy · {d.sellFeeBps / 100}% sell</dd></div>}
+        <div><dt>Trading tax</dt><dd>{d.launchpad === 'montra' ? `${MONTRA_FEE_TIERS.find((tier) => tier.category === d.montraCategory)?.pct ?? 1}% buy and sell` : `${d.buyFeeBps / 100}% buy · ${d.sellFeeBps / 100}% sell`}</dd></div>
         <div><dt>Dev buy</dt><dd className="mono">{hype(d.devBuy)} HYPE</dd></div>
         <div><dt>Per bundle wallet</dt><dd className="mono">{hype(d.eachBuy)} HYPE × {d.wallets}</dd></div>
         <div><dt>Buys</dt><dd className="mono">{hype(p.spend)} HYPE</dd></div>

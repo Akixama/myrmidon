@@ -549,6 +549,45 @@
   margin-bottom: 12px;
   padding: 0;
 }
+.fee-choice {
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+}
+.fee-choice-label {
+  color: var(--text-2);
+  font-size: 13px;
+}
+.fee-presets {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+.fee-preset {
+  min-width: 0;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--deep);
+  color: var(--text);
+  font-size: 16px;
+  cursor: pointer;
+}
+.fee-preset:hover:not(:disabled) { border-color: var(--line-strong); }
+.fee-preset[aria-pressed="true"] {
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--deep);
+}
+.fee-custom {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.fee-custom .input-suffix { width: 100px; }
+.fee-choice .note { margin: 0; }
 .row-2 {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -2,6 +2,16 @@ import { encodeFunctionData, keccak256, parseAbi, toHex, zeroAddress, type Addre
 
 export type LaunchpadId = 'montra' | 'elyspump';
 
+// Montra's enabled HYPE launch configurations (api.montramarkets.xyz/api/config,
+// 9 Nov 2026). The category is the on-chain configuration ID, not fee bps.
+export const MONTRA_FEE_TIERS = [
+  { pct: 1, category: 0 },
+  { pct: 2, category: 1 },
+  { pct: 3, category: 2 },
+  { pct: 5, category: 3 },
+  { pct: 10, category: 4 },
+] as const;
+
 /**
  * The busiest Elysium launchpad (about 9 in 10 launches as of 7 Nov 2026): Uniswap v4
  * pools on the shared pool manager 0xe2e1…, hook 0x6b12…, created by factory 0x38d3….
@@ -102,7 +112,8 @@ export function encodeElysPumpLaunch(t: TokenInfo, devBuy: bigint, devMinOut: bi
 const ZERO32 = `0x${'0'.repeat(64)}` as Hex;
 
 /** launch() calldata. Creator fees go 100% to `feeTo` (the dev wallet). */
-export function encodeLaunch(t: TokenInfo, devBuy: bigint, devMinOut: bigint, feeTo: Address, salt: Hex): Hex {
+export function encodeLaunch(t: TokenInfo, devBuy: bigint, devMinOut: bigint, feeTo: Address, salt: Hex, category = 0): Hex {
+  if (!MONTRA_FEE_TIERS.some((tier) => tier.category === category)) throw new Error('Choose a Montra trading fee');
   return encodeFunctionData({
     abi: launchAbi,
     functionName: 'launch',
@@ -116,7 +127,7 @@ export function encodeLaunch(t: TokenInfo, devBuy: bigint, devMinOut: bigint, fe
           description: t.description ?? '',
           socials: { telegram: t.telegram ?? '', x: t.x ?? '', s2: '', website: t.website ?? '', s4: '' },
         },
-        category: 0n,
+        category: BigInt(category),
         supply: 10n ** 27n,
         salt,
         feeRecipients: [feeTo],
