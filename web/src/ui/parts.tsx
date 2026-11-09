@@ -13,16 +13,16 @@ export function hype(wei: bigint, digits = 4): string {
 
 export const blockFmt = (b: bigint | string) => BigInt(b).toLocaleString('en-US');
 
-/** The bronze helmet mark used across Myrimidon's profile and site. */
+/** The bronze helmet mark used across Myrimdon's profile and site. */
 export function Mark({ size = 28 }: { size?: number }) {
-  return <img src="/myrimidon-mark.png" width={size} height={size} alt="" aria-hidden="true" style={{ display: 'block', objectFit: 'contain' }} />;
+  return <img src="/myrimdon-mark.png" width={size} height={size} alt="" aria-hidden="true" style={{ display: 'block', objectFit: 'contain' }} />;
 }
 
 export function Logo() {
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, fontWeight: 500, fontSize: 17, letterSpacing: 0 }}>
       <Mark />
-      Myrimidon
+      Myrimdon
     </span>
   );
 }

@@ -78,7 +78,7 @@ export function makeBot(kit: Kit): Bot {
     const dev = await kit.devWallet(id);
     const bal = await kit.balance(dev.address).catch(() => null);
     const text =
-      `<b>Myrimidon</b>\n\n` +
+      `<b>Myrimdon</b>\n\n` +
       `Launch a token and buy from many wallets in the same transaction, before anyone else can.\n\n` +
       `Dev wallet: <code>${dev.address}</code>\n` +
       `Balance: <b>${bal === null ? '…' : hype(bal)} HYPE</b>\n\n` +

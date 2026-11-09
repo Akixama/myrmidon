@@ -45,7 +45,7 @@ export async function ensureKitDeployed(payer: PrivateKeyAccount): Promise<void>
   }
   const hash = await walletFor(payer).sendTransaction({ to: CREATE2_DEPLOYER, data: KIT_DEPLOY_DATA });
   const r = await client.waitForTransactionReceipt({ hash, timeout: 60_000 });
-  if (r.status !== 'success') throw new Error('Could not set up the Myrimidon contract');
+  if (r.status !== 'success') throw new Error('Could not set up the Myrimdon contract');
   deployed = true;
 }
 

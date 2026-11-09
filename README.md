@@ -1,6 +1,6 @@
-# Myrimidon
+# Myrimdon
 
-A website (and later a Telegram bot) for Elysium. Myrimidon launches on Montra or ElysPump v3 and buys from many fresh wallets in the same transaction, so nobody can buy in between. Later it sells from chosen wallets at once, or moves everything back to the dev wallet.
+A website (and later a Telegram bot) for Elysium. Myrimdon launches on Montra or ElysPump v3 and buys from many fresh wallets in the same transaction, so nobody can buy in between. Later it sells from chosen wallets at once, or moves everything back to the dev wallet.
 
 ## How it works
 

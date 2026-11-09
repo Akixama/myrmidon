@@ -30,7 +30,7 @@ function useNarrow() {
 }
 
 const STEPS = [
-  { n: 'I', title: 'Fund your dev wallet', body: 'Myrimidon makes a dev wallet in your browser. Send it HYPE on Elysium from MetaMask or Rabby in one click.' },
+  { n: 'I', title: 'Fund your dev wallet', body: 'Myrimdon makes a dev wallet in your browser. Send it HYPE on Elysium from MetaMask or Rabby in one click.' },
   { n: 'II', title: 'Line up your wallets', body: 'Name the token, set the dev buy, and choose up to 9 fresh wallets, 10 with your dev wallet, and how much each one buys.' },
   { n: 'III', title: 'See it before you sign', body: 'The whole launch runs against live Elysium state first, so you see the exact share each wallet will get.' },
   { n: 'IV', title: 'Launch in one transaction', body: 'Token, dev buy and every wallet buy land together. When it is time, sell from all of them in one transaction too.' },
@@ -50,7 +50,7 @@ export function Landing() {
   return (
     <div className="landing">
       <header className="nav">
-        <a href="#/" aria-label="Myrimidon home">
+        <a href="#/" aria-label="Myrimdon home">
           <Logo />
         </a>
         <nav className="nav-links">
@@ -66,7 +66,7 @@ export function Landing() {
         <div className="hero-text rise">
           <h1>Launch your token with ten wallets in the same block</h1>
           <p className="hero-sub">
-            Myrimidon creates your token on Elysium and fills every wallet in one transaction, before anyone else can trade. Keys stay in your browser.
+            Myrimdon creates your token on Elysium and fills every wallet in one transaction, before anyone else can trade. Keys stay in your browser.
           </p>
           <div className="hero-actions">
             <a className="btn btn-primary btn-lg" href="#/app">
@@ -80,14 +80,14 @@ export function Landing() {
         <div className="hero-frieze rise-2">
           <Frieze ranks={narrow ? RANKS.slice(0, 4) : RANKS} block={BLOCK} />
         </div>
-        <div className="hero-product rise-3" aria-label="Launch preview in the Myrimidon app">
+        <div className="hero-product rise-3" aria-label="Launch preview in the Myrimdon app">
           <div className="window">
             <div className="window-bar">
               <span className="dot" />
               <span className="dot" />
               <span className="dot" />
               <span className="mono muted" style={{ fontSize: 12, marginLeft: 8 }}>
-                myrimidon / new launch
+                myrimdon / new launch
               </span>
             </div>
             <div className="window-body">

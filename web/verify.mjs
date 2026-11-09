@@ -31,7 +31,7 @@ const oldFetch = globalThis.fetch;
 const oldToken = process.env.BLOB_READ_WRITE_TOKEN;
 const invoke = async (mime, bytes, method = 'POST') => {
   const req = Readable.from([bytes]);
-  req.method = method; req.headers = { origin: 'https://myrimidon.test', host: 'myrimidon.test', 'content-type': mime };
+  req.method = method; req.headers = { origin: 'https://myrimdon.test', host: 'myrimdon.test', 'content-type': mime };
   const result = {};
   const res = { setHeader() {}, status(n) { result.status = n; return this; }, json(body) { result.body = body; return this; } };
   await upload(req, res); return result;
