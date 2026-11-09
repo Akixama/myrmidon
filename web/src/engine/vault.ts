@@ -2,6 +2,7 @@
 // The same encrypted file is what "Download backup" saves.
 import type { Address, Hex } from 'viem';
 import { privateKeyToAddress } from 'viem/accounts';
+import type { LaunchpadId } from '@core/launchpad';
 
 const addr = (key: Hex) => privateKeyToAddress(key);
 
@@ -18,6 +19,9 @@ export interface StoredLaunch {
   name: string;
   symbol: string;
   image: string;
+  launchpad?: LaunchpadId; // older launches used Montra
+  buyFeeBps?: number;
+  sellFeeBps?: number;
   token?: Address;
   txHash?: Hex;
   block?: string;

@@ -18,7 +18,7 @@ import {
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { launchGas } from '@core/deploy';
 import { deadlineIn, encodeExecute, encodeKitLaunch, encodeSellAll, encodeSweepFor, kitAbi, kitCode, signController, type LaunchPlan, type SellLeg } from '@core/kit';
-import { MAIN_LAUNCHPAD, encodeLaunch, newSalt, type TokenInfo } from '@core/launchpad';
+import { encodeElysPumpLaunch, encodeLaunch, launchpadFor, newSalt, type LaunchpadId, type TokenInfo } from '@core/launchpad';
 import { bundleAuthorizations, client, elysium, ensureKitDeployed, sendAsKit, walletFor } from './chain';
 import type { SavedWallet, StoredLaunch, Vault } from './vault';
 
@@ -36,6 +36,9 @@ export const MAX_WALLET_PCT = 3; // max % of supply any single bundle wallet may
 const BIG = parseEther('1000000');
 
 export interface Draft extends TokenInfo {
+  launchpad: LaunchpadId;
+  buyFeeBps: number;
+  sellFeeBps: number;
   devBuy: bigint;
   wallets: number;
   eachBuy: bigint;
@@ -159,6 +162,10 @@ export class Engine {
   // ---- launch ----
 
   async preview(d: Draft): Promise<Preview> {
+    launchpadFor(d.launchpad);
+    if (d.launchpad === 'elyspump' && (d.name.length < 2 || d.name.length > 24 || !/^[A-Z0-9]{2,8}$/.test(d.symbol))) {
+      throw new Error('ElysPump needs a name of 2–24 characters and a ticker of 2–8 letters or numbers');
+    }
     if (d.devBuy < 0n || d.eachBuy < parseEther('0.001')) throw new Error('Use a nonnegative dev buy and at least 0.001 HYPE per wallet');
     if (d.useWallets && (!d.useWallets.length || new Set(d.useWallets.map(a => a.toLowerCase())).size !== d.useWallets.length)) throw new Error('Choose distinct bundle wallets');
     const dev = this.dev;
@@ -179,8 +186,11 @@ export class Engine {
     const spend = d.devBuy + d.eachBuy * BigInt(count);
     const fee = feeFor(spend);
     const salt = newSalt(d.symbol);
+    const launchData = (devMinOut: bigint) => d.launchpad === 'elyspump'
+      ? encodeElysPumpLaunch(d, d.devBuy, devMinOut, dev.address, d)
+      : encodeLaunch(d, d.devBuy, devMinOut, dev.address, salt);
     const addrs = bundle.map((b) => b.account.address);
-    const plan = this.plan(dev.address, encodeLaunch(d, d.devBuy, 0n, dev.address, salt), d, addrs, addrs.map(() => 0n), fee);
+    const plan = this.plan(dev.address, launchData(0n), d, addrs, addrs.map(() => 0n), fee);
 
     const token = decodeAbiParameters(parseAbiParameters('address'), await this.simulate(dev.address, encodeKitLaunch(plan)))[0] as Address;
     const holders = [dev.address, ...addrs];
@@ -196,7 +206,10 @@ export class Engine {
     if (bals[0]! * 100n > supply * BigInt(MAX_DEV_PCT)) throw new Error(`Dev buy exceeds the Myrmidon ${MAX_DEV_PCT}% supply limit. Lower the amount`);
     if (bals.slice(1).some(b => b * 100n > supply * BigInt(MAX_WALLET_PCT))) throw new Error(`A bundle buy exceeds the Myrmidon ${MAX_WALLET_PCT}% supply limit. Lower the per-wallet amount`);
     const [balance, fees, block] = await Promise.all([this.balance(dev.address), client.estimateFeesPerGas(), client.getBlockNumber()]);
-    const gasCost = launchGas(count) * fees.maxFeePerGas!;
+    // ElysPump's direct launch alone used ~1.41M gas in a recent receipt; allow
+    // additional room for KitAccount and every bundled swap.
+    const gasUnits = d.launchpad === 'elyspump' ? 1_900_000n + 180_000n * BigInt(count) : launchGas(count);
+    const gasCost = gasUnits * fees.maxFeePerGas!;
     return {
       draft: { ...d, wallets: count },
       dev: dev.address,
@@ -212,7 +225,7 @@ export class Engine {
       enough: balance >= spend + fee + gasCost,
       bundle,
       minOuts: bals.slice(1).map((b) => minus(b, SLIPPAGE_BPS)),
-      launchData: encodeLaunch(d, d.devBuy, d.devBuy > 0n ? minus(bals[0]!, SLIPPAGE_BPS) : 0n, dev.address, salt),
+      launchData: launchData(d.devBuy > 0n ? minus(bals[0]!, SLIPPAGE_BPS) : 0n),
     };
   }
 
@@ -231,6 +244,9 @@ export class Engine {
         name: d.name,
         symbol: d.symbol,
         image: d.image,
+        launchpad: d.launchpad,
+        buyFeeBps: d.launchpad === 'elyspump' ? d.buyFeeBps : undefined,
+        sellFeeBps: d.launchpad === 'elyspump' ? d.sellFeeBps : undefined,
         status: 'pending',
         devBuy: d.devBuy.toString(),
         eachBuy: d.eachBuy.toString(),
@@ -248,7 +264,7 @@ export class Engine {
         onSent?.(hash);
         const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
         if (r.status !== 'success') await set({ status: 'failed', block: r.blockNumber.toString() });
-        else await set({ status: 'live', token: tokenFromLogs(r.logs) ?? p.token, block: r.blockNumber.toString() });
+        else await set({ status: 'live', token: tokenFromLogs(r.logs, launchpadFor(d.launchpad).pool.hooks) ?? p.token, block: r.blockNumber.toString() });
       } catch (err) {
         if (!launch.txHash) await set({ status: 'failed' });
         throw err;
@@ -258,11 +274,12 @@ export class Engine {
   }
 
   private plan(dev: Address, data: Hex, d: Draft, wallets: Address[], minOuts: bigint[], fee: bigint): LaunchPlan {
+    const pad = launchpadFor(d.launchpad);
     return {
-      factory: MAIN_LAUNCHPAD.factory,
+      factory: pad.factory,
       data,
       devBuy: d.devBuy,
-      pool: MAIN_LAUNCHPAD.pool,
+      pool: pad.pool,
       wallets,
       amounts: wallets.map(() => d.eachBuy),
       minOuts,
@@ -300,7 +317,7 @@ export class Engine {
     const dev = l.dev!;
     const legs = await this.sellLegs(l, pct, walletIndices);
     if (!legs.length) return 0n;
-    const data = encodeSellAll(l.token!, MAIN_LAUNCHPAD.pool, legs, dev, 0n, deadlineIn(600));
+    const data = encodeSellAll(l.token!, launchpadFor(l.launchpad ?? 'montra').pool, legs, dev, 0n, deadlineIn(600));
     return num(await this.simulate(dev, data, l.wallets.map((w) => w.address)));
   }
 
@@ -317,7 +334,7 @@ export class Engine {
       const active = l.wallets.filter((w) => legs.some((x) => x.wallet === w.address)).map((w) => privateKeyToAccount(w.key));
       const auths = await bundleAuthorizations(active);
       const before = await this.balance(dev.address);
-      const hash = await sendAsKit(dev, encodeSellAll(l.token!, MAIN_LAUNCHPAD.pool, legs, dev.address, minus(quote, SLIPPAGE_BPS), deadlineIn(600)), auths);
+      const hash = await sendAsKit(dev, encodeSellAll(l.token!, launchpadFor(l.launchpad ?? 'montra').pool, legs, dev.address, minus(quote, SLIPPAGE_BPS), deadlineIn(600)), auths);
       const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
       if (r.status !== 'success') throw new Error('The sale did not go through. The price moved or the pool changed, and nothing was sold');
       return { hash, received: (await this.balance(dev.address)) - before + r.gasUsed * r.effectiveGasPrice };
@@ -409,12 +426,13 @@ export class Engine {
   }
 }
 
-function tokenFromLogs(logs: { address: Address; topics: [Hex, ...Hex[]] | []; data: Hex }[]): Address | null {
+function tokenFromLogs(logs: { address: Address; topics: [Hex, ...Hex[]] | []; data: Hex }[], hook: Address): Address | null {
+  const poolManager = launchpadFor('montra').poolManager;
   for (const l of logs) {
-    if (l.address.toLowerCase() !== MAIN_LAUNCHPAD.poolManager.toLowerCase()) continue;
+    if (l.address.toLowerCase() !== poolManager.toLowerCase()) continue;
     try {
       const ev = decodeEventLog({ abi: [initializeEvent], data: l.data, topics: l.topics as [Hex, ...Hex[]] });
-      if (ev.args.hooks.toLowerCase() === MAIN_LAUNCHPAD.pool.hooks.toLowerCase()) return ev.args.currency1;
+      if (ev.args.hooks.toLowerCase() === hook.toLowerCase()) return ev.args.currency1;
     } catch {
       /* other events */
     }

@@ -1,5 +1,5 @@
 import { ArrowDownToLine, ArrowUpRight, Download, KeyRound, Layers, Link2, Lock, Plus, RefreshCw, Upload, Wallet } from 'lucide-react';
-import { MAIN_LAUNCHPAD } from '@core/launchpad';
+import { LAUNCHPADS, launchpadFor, type LaunchpadId } from '@core/launchpad';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isAddress, parseEther, type Address, type Hex } from 'viem';
 import { addressUrl, connectedAddress, fundFromInjected, hasInjectedWallet, txUrl } from '../engine/chain';
@@ -206,7 +206,7 @@ function PageHead({ title, sub, right }: { title: string; sub?: ReactNode; right
 const amountOk = (s: string) => /^\d*\.?\d+$/.test(s.trim());
 
 function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; balance: bigint | null; onLaunched: (id: string) => void; goWallet: () => void }) {
-  const [f, setF] = useState({ name: '', symbol: '', image: '', description: '', x: '', telegram: '', website: '', devBuy: '0.5', wallets: 5, eachBuy: '0.2' });
+  const [f, setF] = useState({ launchpad: 'montra' as LaunchpadId, name: '', symbol: '', image: '', description: '', x: '', telegram: '', website: '', devBuy: '0.5', wallets: 5, eachBuy: '0.2', buyFeePct: '2', sellFeePct: '2' });
   const [preview, setPreview] = useState<Preview | null>(null);
   const [state, setState] = useState<'idle' | 'simulating' | 'launching'>('idle');
   const [err, setErr] = useState('');
@@ -217,6 +217,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mine = engine.wallets().filter((w) => w.address !== engine.dev.address);
   const count = source === 'mine' ? picked.length : f.wallets;
+  const pad = launchpadFor(f.launchpad);
   const toggle = (a: Address) => {
     setPreview(null);
     setPicked((p) => (p.includes(a) ? p.filter((x) => x !== a) : p.length >= MAX_WALLETS ? p : [...p, a]));
@@ -246,9 +247,10 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
 
   const problems = useMemo(() => {
     const p: string[] = [];
-    if (!f.name.trim()) p.push('name');
-    if (!/^[A-Z0-9]{2,10}$/.test(f.symbol)) p.push('ticker');
+    if (f.name.trim().length < 2 || (f.launchpad === 'elyspump' && f.name.trim().length > 24)) p.push('name');
+    if (!(f.launchpad === 'elyspump' ? /^[A-Z0-9]{2,8}$/ : /^[A-Z0-9]{2,10}$/).test(f.symbol)) p.push('ticker');
     if (f.image && !/^(https:\/\/|ipfs:\/\/)\S+$/.test(f.image)) p.push('image link');
+    if (f.launchpad === 'elyspump' && (![f.buyFeePct, f.sellFeePct].every(v => /^\d{1,2}(\.\d{1,2})?$/.test(v) && Number(v) <= 10))) p.push('ElysPump taxes');
     if (!amountOk(f.devBuy)) p.push('dev buy');
     if (!amountOk(f.eachBuy) || Number(f.eachBuy) < 0.001) p.push('HYPE per wallet');
     if (count < 1) p.push('bundle wallets');
@@ -256,6 +258,9 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
   }, [f, count]);
 
   const draft = (): Draft => ({
+    launchpad: f.launchpad,
+    buyFeeBps: f.launchpad === 'elyspump' ? Math.round(Number(f.buyFeePct) * 100) : 0,
+    sellFeeBps: f.launchpad === 'elyspump' ? Math.round(Number(f.sellFeePct) * 100) : 0,
     name: f.name.trim(),
     symbol: f.symbol,
     image: f.image.trim(),
@@ -316,25 +321,32 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
     <div className="page">
       <PageHead
         title="New launch"
-        sub={`${MAIN_LAUNCHPAD.name} · Elysium`}
+        sub={`${pad.name} · Elysium`}
       />
       <section className="card launch-destination">
         <div className="launch-destination-head">
           <div>
             <div className="secondary" style={{ fontSize: 13 }}>Launch on</div>
-            <h2>{MAIN_LAUNCHPAD.name}</h2>
+            <h2>{pad.name}</h2>
           </div>
-          <span className="launch-available">Available now</span>
+          <span className="launch-available">Elysium</span>
         </div>
-        <p className="note">Montra is the launchpad Myrmidon supports today. Other Agora launchpads need their own launch and sell integrations.</p>
+        <div className="launchpad-options" role="radiogroup" aria-label="Launchpad">
+          {Object.values(LAUNCHPADS).map((option) => (
+            <button key={option.id} type="button" role="radio" aria-checked={f.launchpad === option.id} className={`launchpad-option ${f.launchpad === option.id ? 'selected' : ''}`} disabled={state !== 'idle' || imageUploading} onClick={() => set('launchpad', option.id)}>
+              <strong>{option.name}</strong>
+              <span>{option.id === 'montra' ? 'Dynamic fee · creator receives fees' : 'Choose buy and sell tax · 70% creator share'}</span>
+            </button>
+          ))}
+        </div>
         <details className="launch-tech">
           <summary>Contract and token details</summary>
           <dl className="costs">
             <div><dt>Token supply</dt><dd>1 billion · 18 decimals</dd></div>
             <div><dt>Creator / fee recipient</dt><dd><CopyText text={engine.dev.address} /></dd></div>
-            <div><dt>Factory</dt><dd><a href={addressUrl(MAIN_LAUNCHPAD.factory)} target="_blank" rel="noreferrer">{short(MAIN_LAUNCHPAD.factory)}</a></dd></div>
-            <div><dt>Pool hook</dt><dd><CopyText text={MAIN_LAUNCHPAD.pool.hooks} /></dd></div>
-            <div><dt>Trading fee</dt><dd>Dynamic · set by the launchpad hook</dd></div>
+            <div><dt>Factory</dt><dd><a href={addressUrl(pad.factory)} target="_blank" rel="noreferrer">{short(pad.factory)}</a></dd></div>
+            <div><dt>Pool hook</dt><dd><CopyText text={pad.pool.hooks} /></dd></div>
+            <div><dt>Trading fee</dt><dd>{f.launchpad === 'montra' ? 'Dynamic · set by the launchpad hook' : `${f.buyFeePct}% buy · ${f.sellFeePct}% sell`}</dd></div>
             <div><dt>Buy protection</dt><dd>5% slippage tolerance</dd></div>
           </dl>
         </details>
@@ -355,11 +367,11 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
             <div className="row-2">
               <label className="field">
                 <span>Name</span>
-                <input className="input" value={f.name} maxLength={32} placeholder="Elysium Frog" onChange={(e) => set('name', e.target.value)} />
+                <input className="input" value={f.name} maxLength={f.launchpad === 'elyspump' ? 24 : 32} placeholder="Elysium Frog" onChange={(e) => set('name', e.target.value)} />
               </label>
               <label className="field">
                 <span>Ticker</span>
-                <input className="input mono" value={f.symbol} maxLength={10} placeholder="EFROG" onChange={(e) => set('symbol', e.target.value.replace(/^\$/, '').toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
+                <input className="input mono" value={f.symbol} maxLength={f.launchpad === 'elyspump' ? 8 : 10} placeholder="EFROG" onChange={(e) => set('symbol', e.target.value.replace(/^\$/, '').toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
               </label>
             </div>
             <label className="field">
@@ -416,6 +428,23 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
               </div>
             </details>
           </fieldset>
+
+          {f.launchpad === 'elyspump' && (
+            <fieldset disabled={state !== 'idle' || imageUploading}>
+              <legend>ElysPump trading tax</legend>
+              <div className="row-2">
+                <label className="field">
+                  <span>Buy tax</span>
+                  <span className="input-suffix"><input className="input mono" inputMode="decimal" value={f.buyFeePct} onChange={(e) => set('buyFeePct', e.target.value)} /><em>%</em></span>
+                </label>
+                <label className="field">
+                  <span>Sell tax</span>
+                  <span className="input-suffix"><input className="input mono" inputMode="decimal" value={f.sellFeePct} onChange={(e) => set('sellFeePct', e.target.value)} /><em>%</em></span>
+                </label>
+              </div>
+              <p className="note">0–10% each. ElysPump keeps 30%; your dev wallet receives the other 70%.</p>
+            </fieldset>
+          )}
 
           <fieldset disabled={state !== 'idle' || imageUploading}>
             <legend>Buys</legend>
@@ -551,6 +580,8 @@ function PreviewBody({ p, dev }: { p: Preview; dev: Address }) {
       </div>
       <RankList rows={rows} block={blockFmt(p.block)} />
       <dl className="costs">
+        <div><dt>Launchpad</dt><dd>{launchpadFor(d.launchpad).name}</dd></div>
+        {d.launchpad === 'elyspump' && <div><dt>Trading tax</dt><dd>{d.buyFeeBps / 100}% buy · {d.sellFeeBps / 100}% sell</dd></div>}
         <div><dt>Dev buy</dt><dd className="mono">{hype(d.devBuy)} HYPE</dd></div>
         <div><dt>Per bundle wallet</dt><dd className="mono">{hype(d.eachBuy)} HYPE × {d.wallets}</dd></div>
         <div><dt>Buys</dt><dd className="mono">{hype(p.spend)} HYPE</dd></div>
@@ -559,7 +590,7 @@ function PreviewBody({ p, dev }: { p: Preview; dev: Address }) {
         <div className="costs-total"><dt>Total</dt><dd className="mono">{hype(p.spend + p.fee + p.gasCost)} HYPE</dd></div>
         <div><dt>Dev wallet balance</dt><dd className="mono">{hype(p.balance)} HYPE</dd></div>
       </dl>
-      <p className="stamp" style={{ marginTop: 12 }}>
+      <p className="note" style={{ marginTop: 12 }}>
         Simulated at blk {blockFmt(p.block)}. Token address {short(p.token)}. Minimum tokens received: 95% of the simulated amount.
         All buys execute through your dev wallet — tokens go to each bundle wallet directly.
       </p>
@@ -678,6 +709,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
         sub={
           <span style={{ display: 'inline-flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
             {l.name}
+            <span>{launchpadFor(l.launchpad ?? 'montra').name}</span>
             <span className={`status status-${l.status}`}>{l.status === 'live' ? 'Live' : l.status === 'pending' ? 'Pending' : 'Failed'}</span>
             {l.token && <CopyText text={l.token} />}
           </span>

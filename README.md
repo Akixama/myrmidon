@@ -1,23 +1,24 @@
 # Myrmidon
 
-A website (and later a Telegram bot) for Elysium. Myrmidon launches a token on Elysium's busiest launchpad and buys from many fresh wallets in the same transaction, so nobody can buy in between. Later it sells from every wallet at once, or moves everything back to the dev wallet.
+A website (and later a Telegram bot) for Elysium. Myrmidon launches on Montra or ElysPump v3 and buys from many fresh wallets in the same transaction, so nobody can buy in between. Later it sells from chosen wallets at once, or moves everything back to the dev wallet.
 
 ## How it works
 
-- Each user gets a **dev wallet**. With EIP-7702 it runs the code in `contracts/KitAccount.sol` for its own transactions, so the dev wallet itself is the creator, gets the dev buy, and gets 100% of creator fees.
+- Each user gets a **dev wallet**. With EIP-7702 it runs the code in `contracts/KitAccount.sol` for its own transactions, so the dev wallet itself is the creator and gets the dev buy. The launchpad sets the fee split.
 - **Launch** is one transaction: create the token with the dev buy, then one buy per bundle wallet, with tokens sent straight to each wallet, then the kit fee.
 - **Sell 25 / 50 / 100%** and **Collect** are one transaction each. Bundle wallets get pointed at KitAccount inside that transaction using authorizations the bot signs, so they never need HYPE for gas. A bundle wallet only obeys the dev wallet it signed for.
 - Every launch and sell is simulated against live mainnet first. The preview shows the exact % each wallet gets, and the real transaction has slippage floors (`SLIPPAGE_BPS`).
 - KitAccount lives at a fixed CREATE2 address (`0x7073…D3Ef`). The bot deploys it with the first user's launch if it isn't there yet.
 
-Launchpad: factory `0x38d3…cd15`, pool manager `0xe2e1…23f1`, hook `0x6b12…f8EC`, universal router `0x1b34…3c1a`. These were read from real launches on 7 Nov 2026; see `src/launchpad.ts`.
+Launchpads: Montra uses factory `0x38d3…cd15` and hook `0x6b12…f8EC`; ElysPump v3 uses factory/hook `0xbacf…e0cc`. Both use the official Elysium v4 pool manager `0xe2e1…23f1` and Universal Router `0x1b34…3c1a`, but have different pool keys and launch parameters. ElysPump's route was checked against successful on-chain launches and a read-only launch, buy and sell simulation. See `src/launchpad.ts`.
 
 ## Website (web/)
 
-The main product. A static site, so there's no server or database:
+The main product. The site uses one server function for image uploads, but wallets and transactions remain in the browser:
 
 - Keys are made in the browser and encrypted with the user's password (PBKDF2 + AES-GCM) in localStorage. **Download backup** saves the same encrypted file, and the app can restore from it.
 - Users fund the dev wallet by sending HYPE to it, or with one click from MetaMask or Rabby.
+- The launch form chooses Montra or ElysPump v3. ElysPump's buy and sell tax can be set from 0–10%; its platform keeps 30% of collected tax and the dev wallet receives the other 70%. Each launch remembers its launchpad so later sales use the right pool.
 - It uses the same engine as the bot: `src/kit.ts`, `src/launchpad.ts` and `src/deploy.ts`, imported as `@core`.
 - Settings (all optional, at build time): `VITE_FEE_WALLET`, `VITE_FEE_BPS` (default 200, i.e. 2%), `VITE_RPC_URLS`, `VITE_EXPLORER_URL`.
 

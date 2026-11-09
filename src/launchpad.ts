@@ -1,4 +1,6 @@
-import { encodeFunctionData, keccak256, parseAbi, toHex, type Address, type Hex } from 'viem';
+import { encodeFunctionData, keccak256, parseAbi, toHex, zeroAddress, type Address, type Hex } from 'viem';
+
+export type LaunchpadId = 'montra' | 'elyspump';
 
 /**
  * The busiest Elysium launchpad (about 9 in 10 launches as of 7 Nov 2026): Uniswap v4
@@ -6,6 +8,7 @@ import { encodeFunctionData, keccak256, parseAbi, toHex, type Address, type Hex 
  * The launch() layout was read from real launches onchain.
  */
 export const MAIN_LAUNCHPAD = {
+  id: 'montra',
   name: 'Montra (v4)',
   factory: '0x38d3ef3a06d18fa3286fb5deafe611be725fcd15' as Address,
   poolManager: '0xe2e105d3f7209a9da11f83ccf3e7398a753823f1' as Address,
@@ -16,6 +19,28 @@ export const MAIN_LAUNCHPAD = {
     hooks: '0x6b1216A40B65c83e9c9e18a562C446697B8cf8EC' as Address,
   },
 } as const;
+
+// ElysPump v3 uses the official Elysium Uniswap v4 PoolManager and Universal Router.
+// Factory, pool key and launch arguments were checked against successful v3 launches.
+export const ELYSPUMP_LAUNCHPAD = {
+  id: 'elyspump',
+  name: 'ElysPump (v3)',
+  factory: '0xbacf71bf02b8cfe171853c5ec4a060ba2ac1e0cc' as Address,
+  poolManager: '0xe2e105d3f7209a9da11f83ccf3e7398a753823f1' as Address,
+  pool: {
+    router: '0x1b341fdd55d56f8e08409a2c25ddfad93eb03c1a' as Address,
+    fee: 0,
+    tickSpacing: 200,
+    hooks: '0xbacf71bf02b8cfe171853c5ec4a060ba2ac1e0cc' as Address,
+  },
+} as const;
+
+export const LAUNCHPADS = { montra: MAIN_LAUNCHPAD, elyspump: ELYSPUMP_LAUNCHPAD } as const;
+export function launchpadFor(id: LaunchpadId) {
+  const pad = LAUNCHPADS[id];
+  if (!pad) throw new Error('Unknown launchpad');
+  return pad;
+}
 
 // Field meanings come from comparing 40 real launches (7 Nov 2026):
 //   metadataUri: optional ipfs link, often empty
@@ -36,6 +61,42 @@ export interface TokenInfo {
   website?: string;
   x?: string;
   telegram?: string;
+}
+
+export interface ElysPumpFees {
+  buyFeeBps: number;
+  sellFeeBps: number;
+}
+
+const elysPumpLaunchAbi = parseAbi([
+  'function launch((string name, string symbol, address quote, int24 startTick, uint16 buyFeeBps, uint16 sellFeeBps, address feeReceiver, uint16 receiverShareBps, uint16 holdersShareBps, uint16 buybackShareBps, uint16 snipeFeeBps, uint32 snipeSecs, uint256 devBuy, uint256 devMinOut, string metadata) p) payable returns (address)',
+]);
+
+export function encodeElysPumpLaunch(t: TokenInfo, devBuy: bigint, devMinOut: bigint, feeTo: Address, fees: ElysPumpFees): Hex {
+  if (!Number.isInteger(fees.buyFeeBps) || !Number.isInteger(fees.sellFeeBps) || fees.buyFeeBps < 0 || fees.buyFeeBps > 1000 || fees.sellFeeBps < 0 || fees.sellFeeBps > 1000) {
+    throw new Error('ElysPump buy and sell fees must each be between 0% and 10%');
+  }
+  return encodeFunctionData({
+    abi: elysPumpLaunchAbi,
+    functionName: 'launch',
+    args: [{
+      name: t.name,
+      symbol: t.symbol,
+      quote: zeroAddress,
+      startTick: 173200,
+      buyFeeBps: fees.buyFeeBps,
+      sellFeeBps: fees.sellFeeBps,
+      feeReceiver: feeTo,
+      receiverShareBps: 10000,
+      holdersShareBps: 0,
+      buybackShareBps: 0,
+      snipeFeeBps: 0,
+      snipeSecs: 0,
+      devBuy,
+      devMinOut,
+      metadata: JSON.stringify({ description: t.description ?? '', image: t.image, website: t.website ?? '', x: t.x ?? '', telegram: t.telegram ?? '', discord: '', extra: '' }),
+    }],
+  });
 }
 
 const ZERO32 = `0x${'0'.repeat(64)}` as Hex;
