@@ -1,8 +1,9 @@
 import { ArrowDownToLine, ArrowUpRight, Download, KeyRound, Layers, Link2, Lock, Plus, RefreshCw, Upload, Wallet } from 'lucide-react';
+import { MAIN_LAUNCHPAD } from '@core/launchpad';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isAddress, parseEther, type Address, type Hex } from 'viem';
 import { addressUrl, connectedAddress, fundFromInjected, hasInjectedWallet, txUrl } from '../engine/chain';
-import { Engine, MAX_WALLETS, feeFor, type Draft, type LaunchState, type Preview } from '../engine/engine';
+import { Engine, MAX_DEV_PCT, MAX_WALLET_PCT, MAX_WALLETS, feeFor, type Draft, type LaunchState, type Preview } from '../engine/engine';
 import { Vault, type StoredLaunch } from '../engine/vault';
 import { CopyText, Logo, RankList, blockFmt, hype, short } from './parts';
 
@@ -212,6 +213,8 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
   const [sentHash, setSentHash] = useState<Hex | null>(null);
   const [source, setSource] = useState<'fresh' | 'mine'>('fresh');
   const [picked, setPicked] = useState<Address[]>([]);
+  const [imageUploading, setImageUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const mine = engine.wallets().filter((w) => w.address !== engine.dev.address);
   const count = source === 'mine' ? picked.length : f.wallets;
   const toggle = (a: Address) => {
@@ -221,6 +224,24 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
   const set = (k: keyof typeof f, v: string | number) => {
     setF((o) => ({ ...o, [k]: v }));
     setPreview(null);
+  };
+
+  // Images must have a public URL in token metadata; the server stores the file.
+  const uploadImageFile = async (file: File) => {
+    if (imageUploading || state !== 'idle') return;
+    if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(file.type)) { setErr('Choose PNG, JPG, GIF or WebP'); return; }
+    if (!file.size || file.size > 3 * 1024 * 1024) { setErr('Choose an image smaller than 3 MB'); return; }
+    setPreview(null);
+    setImageUploading(true);
+    setErr('');
+    try {
+      const res = await fetch('/api/upload-image', { method: 'POST', headers: { 'Content-Type': file.type }, body: file });
+      const data = await res.json().catch(() => ({})) as { url?: string; error?: string };
+      if (!res.ok || !data.url) throw new Error(data.error ?? 'Image storage is unavailable. Please try again.');
+      if (!/^(https:\/\/|ipfs:\/\/)\S+$/.test(data.url)) throw new Error('Image storage returned an invalid link');
+      set('image', data.url);
+    } catch (e) { setErr(`Image upload failed: ${errText(e)}`); }
+    finally { setImageUploading(false); }
   };
 
   const problems = useMemo(() => {
@@ -252,7 +273,20 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
     setErr('');
     setState('simulating');
     try {
-      setPreview(await engine.preview(draft()));
+      const p = await engine.preview(draft());
+      // Check % buy limits before showing the preview
+      if (p.draft.devBuy > 0n && p.devPct > MAX_DEV_PCT) {
+        setErr(`Your dev buy would get ${p.devPct.toFixed(2)}% of supply — the max is ${MAX_DEV_PCT}%. Lower the dev buy amount and simulate again.`);
+        setPreview(null);
+        return;
+      }
+      const maxWalletPct = p.walletPct.length ? Math.max(...p.walletPct) : 0;
+      if (maxWalletPct > MAX_WALLET_PCT) {
+        setErr(`Each bundle wallet would get up to ${maxWalletPct.toFixed(2)}% of supply — the max is ${MAX_WALLET_PCT}% per wallet. Lower the per-wallet amount and simulate again.`);
+        setPreview(null);
+        return;
+      }
+      setPreview(p);
     } catch (e) {
       setErr(`Couldn't simulate this launch: ${errText(e)}`);
     } finally {
@@ -280,16 +314,39 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
 
   return (
     <div className="page">
-      <PageHead title="New launch" sub="Elysium v4 launchpad, the one most tokens launch on" />
+      <PageHead
+        title="New launch"
+        sub={
+          <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span>{MAIN_LAUNCHPAD.name} · Elysium · Chain 99901</span>
+            <span className="stamp">Factory {short(MAIN_LAUNCHPAD.factory)} · Hook {short(MAIN_LAUNCHPAD.pool.hooks)}</span>
+          </span>
+        }
+      />
+      <section className="card" style={{ marginBottom: 20 }}>
+        <h2>Launch destination</h2>
+        <p className="note">{MAIN_LAUNCHPAD.name}. This is the single launch route currently supported by Myrmidon.</p>
+        <dl className="costs">
+          <div><dt>Token supply</dt><dd>1 billion · 18 decimals</dd></div>
+          <div><dt>Creator / fee recipient</dt><dd><CopyText text={engine.dev.address} /></dd></div>
+          <div><dt>Factory</dt><dd><a href={addressUrl(MAIN_LAUNCHPAD.factory)} target="_blank" rel="noreferrer">{short(MAIN_LAUNCHPAD.factory)}</a></dd></div>
+          <div><dt>Pool hook</dt><dd><CopyText text={MAIN_LAUNCHPAD.pool.hooks} /></dd></div>
+          <div><dt>Trading fee</dt><dd>Dynamic · set by the launchpad hook</dd></div>
+          <div><dt>Buy protection</dt><dd>5% slippage tolerance</dd></div>
+        </dl>
+      </section>
       <div className="launch-grid">
         <form
           className="launch-form"
+          onPaste={(e) => { const file = Array.from(e.clipboardData.files).find(f => f.type.startsWith('image/')); if (file) { e.preventDefault(); void uploadImageFile(file); } }}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => { e.preventDefault(); const file = e.dataTransfer.files[0]; if (file) void uploadImageFile(file); }}
           onSubmit={(e) => {
             e.preventDefault();
             void simulate();
           }}
         >
-          <fieldset>
+          <fieldset disabled={state !== 'idle' || imageUploading}>
             <legend>Token</legend>
             <div className="row-2">
               <label className="field">
@@ -302,8 +359,33 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
               </label>
             </div>
             <label className="field">
-              <span>Image link</span>
-              <input className="input" value={f.image} placeholder="https://… or ipfs://…" onChange={(e) => set('image', e.target.value)} />
+              <span>Image</span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  className="input"
+                  value={f.image}
+                  placeholder="https://… or ipfs://… or upload below"
+                  onChange={(e) => set('image', e.target.value)}
+                  style={{ flex: 1 }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ whiteSpace: 'nowrap' }}
+                  disabled={imageUploading}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  {imageUploading ? 'Uploading…' : 'Choose image'}
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  style={{ display: 'none' }}
+                  onChange={(e) => { const f = e.target.files?.[0]; if (f) void uploadImageFile(f); e.target.value = ''; }}
+                />
+              </div>
+              <small className="muted">Choose a file, drop it here, or paste a copied image (Ctrl+V). PNG, JPG, GIF or WebP, up to 3 MB. Images are published publicly.</small>
             </label>
             <label className="field">
               <span>Description</span>
@@ -311,7 +393,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
             </label>
           </fieldset>
 
-          <fieldset>
+          <fieldset disabled={state !== 'idle' || imageUploading}>
             <legend>Links</legend>
             <div className="row-3">
               <label className="field">
@@ -329,8 +411,9 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
             </div>
           </fieldset>
 
-          <fieldset>
+          <fieldset disabled={state !== 'idle' || imageUploading}>
             <legend>Buys</legend>
+            <p className="note">Myrmidon limits: dev buy up to {MAX_DEV_PCT}% of supply; each bundle wallet up to {MAX_WALLET_PCT}%. Simulation checks the actual shares. These are app limits, not a token-wide holding restriction.</p>
             <div className="row-2">
               <label className="field">
                 <span>Dev buy</span>
@@ -385,7 +468,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
               {spend.toLocaleString('en-US', { maximumFractionDigits: 4 })} HYPE{fee > 0 && <span className="muted"> + {fee.toLocaleString('en-US', { maximumFractionDigits: 4 })} fee</span>}
             </div>
           </div>
-          <button className="btn btn-secondary btn-lg" disabled={problems.length > 0 || state !== 'idle'}>
+          <button className="btn btn-secondary btn-lg" disabled={problems.length > 0 || imageUploading || state !== 'idle'}>
             <RefreshCw size={16} strokeWidth={1.5} /> {state === 'simulating' ? 'Simulating on mainnet…' : preview ? 'Simulate again' : 'Simulate launch'}
           </button>
           {problems.length > 0 && <div className="muted" style={{ fontSize: 13 }}>Still needed: {problems.join(', ')}</div>}
@@ -411,7 +494,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
           {preview && (
             <div className="preview-actions">
               {preview.enough ? (
-                <button className="btn btn-clay btn-lg" onClick={() => void launch()} disabled={state !== 'idle'}>
+                <button className="btn btn-clay btn-lg" onClick={() => void launch()} disabled={imageUploading || state !== 'idle'}>
                   {state === 'launching' ? (sentHash ? 'Waiting for the block…' : 'Signing…') : `Launch $${preview.draft.symbol}`}
                 </button>
               ) : (
@@ -437,7 +520,10 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
 
 function PreviewBody({ p, dev }: { p: Preview; dev: Address }) {
   const d = p.draft;
-  const rows = [{ label: 'Dev', address: dev as string, pct: p.devPct }, ...p.walletPct.map((pct, i) => ({ label: `W${i + 1}`, address: p.bundle[i]!.account.address, pct }))];
+  const rows = [
+    { label: 'Dev wallet (creator)', address: dev as string, pct: p.devPct },
+    ...p.walletPct.map((pct, i) => ({ label: `Bundle wallet ${i + 1}`, address: p.bundle[i]!.account.address, pct })),
+  ];
   return (
     <>
       <div className="preview-head">
@@ -451,41 +537,25 @@ function PreviewBody({ p, dev }: { p: Preview; dev: Address }) {
           </div>
         </div>
         <div style={{ textAlign: 'right' }}>
-          <div className="secondary" style={{ fontSize: 13 }}>
-            You hold
-          </div>
+          <div className="secondary" style={{ fontSize: 13 }}>You hold</div>
           <div className="mono clay" style={{ fontSize: 28, lineHeight: '32px' }}>
             {p.totalPct.toFixed(2)}%
           </div>
         </div>
       </div>
-      <RankList rows={rows.map((r) => ({ ...r, pct: r.pct }))} block={blockFmt(p.block)} />
+      <RankList rows={rows} block={blockFmt(p.block)} />
       <dl className="costs">
-        <div>
-          <dt>Buys</dt>
-          <dd className="mono">{hype(p.spend)} HYPE</dd>
-        </div>
-        {p.fee > 0n && (
-          <div>
-            <dt>Myrmidon fee</dt>
-            <dd className="mono">{hype(p.fee)} HYPE</dd>
-          </div>
-        )}
-        <div>
-          <dt>Gas, at most</dt>
-          <dd className="mono">{hype(p.gasCost)} HYPE</dd>
-        </div>
-        <div className="costs-total">
-          <dt>Total</dt>
-          <dd className="mono">{hype(p.spend + p.fee + p.gasCost)} HYPE</dd>
-        </div>
-        <div>
-          <dt>Dev wallet balance</dt>
-          <dd className="mono">{hype(p.balance)} HYPE</dd>
-        </div>
+        <div><dt>Dev buy</dt><dd className="mono">{hype(d.devBuy)} HYPE</dd></div>
+        <div><dt>Per bundle wallet</dt><dd className="mono">{hype(d.eachBuy)} HYPE × {d.wallets}</dd></div>
+        <div><dt>Buys</dt><dd className="mono">{hype(p.spend)} HYPE</dd></div>
+        {p.fee > 0n && (<div><dt>Myrmidon fee</dt><dd className="mono">{hype(p.fee)} HYPE</dd></div>)}
+        <div><dt>Gas, at most</dt><dd className="mono">{hype(p.gasCost)} HYPE</dd></div>
+        <div className="costs-total"><dt>Total</dt><dd className="mono">{hype(p.spend + p.fee + p.gasCost)} HYPE</dd></div>
+        <div><dt>Dev wallet balance</dt><dd className="mono">{hype(p.balance)} HYPE</dd></div>
       </dl>
       <p className="stamp" style={{ marginTop: 12 }}>
-        Simulated at blk {blockFmt(p.block)}. Token address {short(p.token)}. Each buy has a 5% floor
+        Simulated at blk {blockFmt(p.block)}. Token address {short(p.token)}. Minimum tokens received: 95% of the simulated amount.
+        All buys execute through your dev wallet — tokens go to each bundle wallet directly.
       </p>
     </>
   );
@@ -535,8 +605,9 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
   const [st, setSt] = useState<LaunchState | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string; hash?: Hex } | null>(null);
-  const [confirmAll, setConfirmAll] = useState(false);
   const [showKeys, setShowKeys] = useState(false);
+  // Wallet sell picker: null = not open; otherwise tracks which wallets are selected
+  const [sellPick, setSellPick] = useState<{ pct: number; selected: boolean[] } | null>(null);
   const alive = useRef(true);
 
   const load = useCallback(() => {
@@ -553,6 +624,18 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
   }, [load]);
 
   if (!l) return null;
+
+  // wallets in picker order: dev (index -1) then bundle wallets (index 0..N-1)
+  const pickerWallets = [
+    { label: 'Dev wallet (creator)', address: l.dev ?? '', idx: -1 },
+    ...l.wallets.map((w, i) => ({ label: `Bundle wallet ${i + 1}`, address: w.address, idx: i })),
+  ];
+
+  const openSellPick = (pct: number) => {
+    setSellPick({ pct, selected: pickerWallets.map(w => w.idx !== -1) });
+    setMsg(null);
+  };
+
   const act = async (name: string, fn: () => Promise<{ text: string; hash?: Hex }>) => {
     setBusy(name);
     setMsg(null);
@@ -565,13 +648,19 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
       setMsg({ ok: false, text: errText(e) });
     } finally {
       setBusy(null);
-      setConfirmAll(false);
+      setSellPick(null);
     }
   };
-  const sell = (pct: number) => act(`sell${pct}`, async () => {
-    const r = await engine.sell(l, pct);
-    return { text: `Sold ${pct}%. ${hype(r.received)} HYPE went to the dev wallet ${short(l.dev ?? "")}`, hash: r.hash };
-  });
+
+  const confirmSell = () => {
+    if (!sellPick) return;
+    const { pct, selected } = sellPick;
+    const walletIndices = pickerWallets.filter((_, i) => selected[i]).map((w) => w.idx);
+    act(`sell${pct}`, async () => {
+      const r = await engine.sell(l, pct, walletIndices);
+      return { text: `Sold ${pct}% from ${walletIndices.length} wallet(s). ${hype(r.received)} HYPE went to the dev wallet.`, hash: r.hash };
+    });
+  };
 
   return (
     <div className="page">
@@ -598,7 +687,6 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
 
       {l.status === 'pending' && <div className="card empty"><p className="note">Waiting for the launch transaction. If you closed the tab while it was sending, check the transaction link.</p></div>}
       {l.status === 'failed' && <div className="card empty"><p className="note">The launch didn't go through. Your HYPE was not spent beyond gas.</p></div>}
-
       {l.status === 'live' && (
         <div className="detail-grid">
           <section className="card holdings">
@@ -618,29 +706,56 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
                 The launchpad pool can't quote a sale right now. If the token moved to another exchange, export the keys and sell there.
               </p>
             )}
+            <p className="stamp" style={{ marginTop: 12 }}>
+              The dev wallet submits the bundle transaction; each recipient holds its own tokens. External charts may attribute swaps to the transaction sender. The balances above are read directly from each wallet.
+            </p>
           </section>
 
           <section className="card actions">
-            <h2>Sell from every wallet</h2>
-            <p className="note">One transaction. Bundle wallets need no gas, your dev wallet pays it.</p>
-            <div className="sell-row">
-              {[25, 50].map((p) => (
-                <button key={p} className="btn btn-secondary" disabled={!!busy} onClick={() => void sell(p)}>
-                  {busy === `sell${p}` ? 'Selling…' : `${p}%`}
-                </button>
-              ))}
-              {!confirmAll ? (
-                <button className="btn btn-secondary" disabled={!!busy} onClick={() => setConfirmAll(true)}>
-                  100%
-                </button>
-              ) : (
-                <button className="btn btn-danger" disabled={!!busy} onClick={() => void sell(100)}>
-                  {busy === 'sell100' ? 'Selling…' : 'Sell everything'}
-                </button>
-              )}
-            </div>
+            {!sellPick ? (
+              <>
+                <h2>Sell tokens</h2>
+                <p className="note">Choose how much to sell, then pick which wallets to sell from.</p>
+                <div className="sell-row">
+                  {[25, 50, 100].map((p) => (
+                    <button key={p} className="btn btn-secondary" disabled={!!busy} onClick={() => openSellPick(p)}>
+                      {p}%
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <>
+                <h2>Sell {sellPick.pct}% — choose wallets</h2>
+                <p className="note">Select the wallets to sell from. The dev wallet is excluded by default. Proceeds go to the dev wallet.</p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {pickerWallets.map((w, i) => (
+                    <label key={w.address} className="pick-row" style={{ cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        disabled={!!busy}
+                        checked={sellPick.selected[i] ?? false}
+                        onChange={() => setSellPick((s) => s ? { ...s, selected: s.selected.map((v, j) => j === i ? !v : v) } : s)}
+                      />
+                      <span>{w.label}</span>
+                      <span className="mono muted">{short(w.address)}</span>
+                    </label>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                  <button
+                    className="btn btn-danger"
+                    disabled={!!busy || !sellPick.selected.some(Boolean)}
+                    onClick={() => void confirmSell()}
+                  >
+                    {busy?.startsWith('sell') ? 'Selling…' : `Confirm sell ${sellPick.pct}%`}
+                  </button>
+                  <button className="btn btn-ghost" disabled={!!busy} onClick={() => setSellPick(null)}>Cancel</button>
+                </div>
+              </>
+            )}
             <hr className="hairline" />
-            <button className="btn btn-secondary" disabled={!!busy} onClick={() => void act('collect', async () => ({ text: 'Moved every bundle wallet’s tokens to your dev wallet', hash: await engine.collect(l) }))}>
+            <button className="btn btn-secondary" disabled={!!busy} onClick={() => void act('collect', async () => ({ text: "Moved every bundle wallet's tokens to your dev wallet", hash: await engine.collect(l) }))}>
               <ArrowDownToLine size={16} strokeWidth={1.5} /> {busy === 'collect' ? 'Collecting…' : 'Collect to dev wallet'}
             </button>
             <button className="btn btn-ghost" style={{ justifyContent: 'flex-start' }} onClick={() => setShowKeys((v) => !v)}>
@@ -650,12 +765,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
               <div className={msg.ok ? 'ok' : 'error'}>
                 {msg.text}
                 {msg.hash && (
-                  <>
-                    {' '}
-                    <a href={txUrl(msg.hash)} target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>
-                      View
-                    </a>
-                  </>
+                  <> {' '}<a href={txUrl(msg.hash)} target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>View</a></>
                 )}
               </div>
             )}

@@ -30,6 +30,9 @@ const FEE_BPS = BigInt(import.meta.env.VITE_FEE_BPS ?? 200);
 export const SLIPPAGE_BPS = 500;
 // Bundle wallets per launch. With the dev wallet that makes 10 in total.
 export const MAX_WALLETS = 9;
+// Buy % limits — validated after simulation against % of token supply.
+export const MAX_DEV_PCT = 7;    // max % of supply the dev buy may get
+export const MAX_WALLET_PCT = 3; // max % of supply any single bundle wallet may get
 const BIG = parseEther('1000000');
 
 export interface Draft extends TokenInfo {
@@ -156,6 +159,8 @@ export class Engine {
   // ---- launch ----
 
   async preview(d: Draft): Promise<Preview> {
+    if (d.devBuy < 0n || d.eachBuy < parseEther('0.001')) throw new Error('Use a nonnegative dev buy and at least 0.001 HYPE per wallet');
+    if (d.useWallets && (!d.useWallets.length || new Set(d.useWallets.map(a => a.toLowerCase())).size !== d.useWallets.length)) throw new Error('Choose distinct bundle wallets');
     const dev = this.dev;
     const own = (d.useWallets ?? []).map((a) => {
       const w = this.vault.data.wallets.find((x) => x.address === a);
@@ -187,6 +192,9 @@ export class Engine {
     const rets = decodeFunctionResult({ abi: kitAbi, functionName: 'execute', data: await this.simulate(dev.address, encodeExecute(calls)) }) as Hex[];
     const bals = rets.slice(1, 1 + holders.length).map(num);
     const supply = num(rets[1 + holders.length]!);
+    if (supply <= 0n) throw new Error('Unable to verify token supply');
+    if (bals[0]! * 100n > supply * BigInt(MAX_DEV_PCT)) throw new Error(`Dev buy exceeds the Myrmidon ${MAX_DEV_PCT}% supply limit. Lower the amount`);
+    if (bals.slice(1).some(b => b * 100n > supply * BigInt(MAX_WALLET_PCT))) throw new Error(`A bundle buy exceeds the Myrmidon ${MAX_WALLET_PCT}% supply limit. Lower the per-wallet amount`);
     const [balance, fees, block] = await Promise.all([this.balance(dev.address), client.estimateFeesPerGas(), client.getBlockNumber()]);
     const gasCost = launchGas(count) * fees.maxFeePerGas!;
     return {
@@ -274,7 +282,7 @@ export class Engine {
       client.readContract({ address: token, abi: erc20, functionName: 'totalSupply' }),
       ...addrs.map((a) => client.readContract({ address: token, abi: erc20, functionName: 'balanceOf', args: [a] })),
     ]);
-    const holdings = addrs.map((address, i) => ({ address, label: i === 0 ? 'Dev' : `W${i}`, tokens: bals[i]!, pct: pctOf(bals[i]!, supply) }));
+    const holdings = addrs.map((address, i) => ({ address, label: i === 0 ? 'Dev wallet (creator)' : `Bundle wallet ${i}`, tokens: bals[i]!, pct: pctOf(bals[i]!, supply) }));
     let sellAllQuote: bigint | null = null;
     try {
       sellAllQuote = await this.quoteSell(l, 100);
@@ -284,20 +292,28 @@ export class Engine {
     return { holdings, totalPct: pctOf(bals.reduce((a, b) => a + b, 0n), supply), sellAllQuote };
   }
 
-  async quoteSell(l: StoredLaunch, pct: number): Promise<bigint> {
+  /**
+   * HYPE the dev wallet would receive from selling `pct`% of the chosen wallets now.
+   * @param walletIndices - optional filter: -1 = dev, 0..N-1 = bundle wallets. Omit for all.
+   */
+  async quoteSell(l: StoredLaunch, pct: number, walletIndices?: number[]): Promise<bigint> {
     const dev = l.dev!;
-    const legs = await this.sellLegs(l, pct);
+    const legs = await this.sellLegs(l, pct, walletIndices);
     if (!legs.length) return 0n;
     const data = encodeSellAll(l.token!, MAIN_LAUNCHPAD.pool, legs, dev, 0n, deadlineIn(600));
     return num(await this.simulate(dev, data, l.wallets.map((w) => w.address)));
   }
 
-  async sell(l: StoredLaunch, pct: number): Promise<{ hash: Hex; received: bigint }> {
+  /**
+   * Sells `pct`% of tokens from the chosen wallets in one transaction.
+   * @param walletIndices - optional filter: -1 = dev, 0..N-1 = bundle wallets. Omit for all.
+   */
+  async sell(l: StoredLaunch, pct: number, walletIndices?: number[]): Promise<{ hash: Hex; received: bigint }> {
     return this.exclusive(async () => {
       const dev = this.devFor(l);
-      const quote = await this.quoteSell(l, pct);
-      if (quote === 0n) throw new Error('Nothing to sell');
-      const legs = await this.sellLegs(l, pct);
+      const quote = await this.quoteSell(l, pct, walletIndices);
+      if (quote === 0n) throw new Error('Nothing to sell from the selected wallets');
+      const legs = await this.sellLegs(l, pct, walletIndices);
       const active = l.wallets.filter((w) => legs.some((x) => x.wallet === w.address)).map((w) => privateKeyToAccount(w.key));
       const auths = await bundleAuthorizations(active);
       const before = await this.balance(dev.address);
@@ -346,13 +362,25 @@ export class Engine {
 
   // ---- helpers ----
 
-  private async sellLegs(l: StoredLaunch, pct: number): Promise<SellLeg[]> {
-    const holders = [{ address: l.dev!, sig: '0x' as Hex }, ...l.wallets.map((w) => ({ address: w.address, sig: w.sig }))];
+  /**
+   * Builds sell legs for the given wallets.
+   * @param walletIndices - optional filter: -1 = dev, 0..N-1 = bundle wallets. Omit for all.
+   */
+  private async sellLegs(l: StoredLaunch, pct: number, walletIndices?: number[]): Promise<SellLeg[]> {
+    if (![25, 50, 100].includes(pct)) throw new Error('Choose 25%, 50% or 100%');
+    if (walletIndices && (!walletIndices.length || walletIndices.some(i => !Number.isInteger(i) || i < -1 || i >= l.wallets.length))) throw new Error('Choose valid wallets to sell');
+    const allHolders = [
+      { address: l.dev!, sig: '0x' as Hex, idx: -1 },
+      ...l.wallets.map((w, i) => ({ address: w.address, sig: w.sig, idx: i })),
+    ];
+    const holders = walletIndices === undefined ? allHolders : allHolders.filter((h) => walletIndices.includes(h.idx));
     const bals = await Promise.all(holders.map((h) => client.readContract({ address: l.token!, abi: erc20, functionName: 'balanceOf', args: [h.address] })));
     const legs: SellLeg[] = [];
     holders.forEach((h, i) => {
       const bal = bals[i]!;
-      if (bal > 0n) legs.push({ wallet: h.address, amount: pct >= 100 ? 0n : (bal * BigInt(pct)) / 100n, minOut: 0n, sig: h.sig });
+      const amount = (bal * BigInt(pct)) / 100n;
+      // Zero is the contract's sell-everything sentinel: never send it for rounded dust.
+      if (bal > 0n && (pct === 100 || amount > 0n)) legs.push({ wallet: h.address, amount: pct === 100 ? 0n : amount, minOut: 0n, sig: h.sig });
     });
     return legs;
   }

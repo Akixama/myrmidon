@@ -6,7 +6,7 @@ import { encodeFunctionData, keccak256, parseAbi, toHex, type Address, type Hex 
  * The launch() layout was read from real launches onchain.
  */
 export const MAIN_LAUNCHPAD = {
-  name: 'Elysium v4 launchpad',
+  name: 'Montra (v4)',
   factory: '0x38d3ef3a06d18fa3286fb5deafe611be725fcd15' as Address,
   poolManager: '0xe2e105d3f7209a9da11f83ccf3e7398a753823f1' as Address,
   pool: {
