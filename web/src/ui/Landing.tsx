@@ -39,7 +39,7 @@ const STEPS = [
 const FACTS = [
   { k: 'Nobody gets in between', v: 'The launch and every wallet buy share one transaction, so no sniper can trade before your wallets.' },
   { k: 'You are the creator', v: 'Your dev wallet launches the token itself through EIP-7702 and receives 100% of creator fees.' },
-  { k: 'Keys stay with you', v: 'Wallet keys are encrypted with your password and kept in this browser. Download the backup file and keep it safe.' },
+  { k: 'Keys stay with you', v: 'Connect MetaMask or Rabby and sign once. That signature locks your Myrimdon wallets in this browser, with no password. Download the backup file and keep it safe.' },
   { k: 'Bundle wallets need no gas', v: 'Selling or collecting from selected wallets is one transaction paid by your dev wallet.' },
   { k: 'Open contract', v: `Every launch runs through one small contract at ${short(KIT_ADDRESS)}, deployed at a fixed address.` },
   { k: 'Price floors', v: 'Each buy and each sale has a 5% floor, so it reverts instead of filling at a bad price.' },
@@ -57,8 +57,8 @@ export function Landing() {
           <a href="#how">How it works</a>
           <a href="#safety">Safety</a>
         </nav>
-        <a className="btn btn-primary" href="#/app">
-          Open app
+        <a className="btn btn-primary" href="#/app?connect">
+          Connect
         </a>
       </header>
 

@@ -1,11 +1,11 @@
-import { ArrowDownToLine, ArrowUpRight, Check, Copy, Download, KeyRound, Layers, Link2, Lock, Plus, RefreshCw, Upload, Wallet } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpRight, Check, Copy, Download, KeyRound, Layers, Link2, LogOut, Plus, RefreshCw, Upload, Wallet } from 'lucide-react';
 import { LAUNCHPADS, MONTRA_FEE_TIERS, launchpadFor, type LaunchpadId } from '@core/launchpad';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isAddress, parseEther, type Address, type Hex } from 'viem';
-import { addressUrl, connectedAddress, fundFromInjected, hasInjectedWallet, txUrl } from '../engine/chain';
+import { addressUrl, connectedAddress, fundFromInjected, hasInjectedWallet, signWithInjected, txUrl, watchAccounts } from '../engine/chain';
 import { Engine, MAX_DEV_PCT, MAX_WALLET_PCT, MAX_WALLETS, feeFor, type Draft, type LaunchState, type Preview } from '../engine/engine';
 import { currentMarketCapUsd } from '../engine/marketCap';
-import { Vault, type StoredLaunch, type TakeProfitOrder } from '../engine/vault';
+import { Vault, unlockMessage, type StoredLaunch, type TakeProfitOrder } from '../engine/vault';
 import { CopyText, Logo, RankList, blockFmt, hype, short } from './parts';
 
 type Page = { name: 'new' } | { name: 'launches' } | { name: 'launch'; id: string } | { name: 'wallet' };
@@ -28,98 +28,203 @@ function download(blob: Blob, name: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Entry: create, restore or unlock the browser vault
+// Entry: connect a browser wallet; its signature unlocks this account's wallets
 // ---------------------------------------------------------------------------
 
 export function AppRoot() {
   const [engine, setEngine] = useState<Engine | null>(null);
+  // Switching or disconnecting accounts in the wallet locks the app.
+  useEffect(() => (engine ? watchAccounts(() => setEngine(null)) : undefined), [engine]);
   if (!engine) return <Gate onReady={setEngine} />;
   return <Shell engine={engine} onLock={() => setEngine(null)} />;
 }
 
+type GateStep =
+  | { name: 'start' }
+  | { name: 'signing'; first: boolean }
+  | { name: 'move'; account: Address; signature: Hex } // old password wallets found in this browser
+  | { name: 'restore'; account?: Address; signature?: Hex };
+
 function Gate({ onReady }: { onReady: (e: Engine) => void }) {
-  const exists = Vault.exists();
-  const [mode, setMode] = useState<'unlock' | 'create' | 'restore'>(exists ? 'unlock' : 'create');
+  const [step, setStep] = useState<GateStep>({ name: 'start' });
+  const [account, setAccount] = useState<Address | null>(null);
   const [pw, setPw] = useState('');
-  const [pw2, setPw2] = useState('');
   const [file, setFile] = useState<string | null>(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const hasWallet = hasInjectedWallet();
 
-  const submit = async () => {
+  const run = async (fn: () => Promise<void>) => {
     setErr('');
     setBusy(true);
     try {
-      if (mode === 'create') {
-        if (pw.length < 8) throw new Error('Use at least 8 characters');
-        if (pw !== pw2) throw new Error("The passwords don't match");
-        onReady(new Engine(await Vault.create(pw, Engine.newDevKey())));
-      } else if (mode === 'restore') {
-        if (!file) throw new Error('Choose your backup file');
-        onReady(new Engine(await Vault.unlock(pw, file)));
-      } else onReady(new Engine(await Vault.unlock(pw)));
+      await fn();
     } catch (e) {
       setErr(errText(e));
+      setStep((s) => (s.name === 'signing' ? { name: 'start' } : s));
     } finally {
       setBusy(false);
     }
   };
 
-  const title = mode === 'create' ? 'Create your dev wallet' : mode === 'restore' ? 'Restore from backup' : 'Unlock Myrimdon';
+  /** Signs twice for a new account: the lock only works if the wallet signs the same way every time. */
+  const signFresh = async (a: Address): Promise<Hex> => {
+    const message = unlockMessage(a);
+    const first = await signWithInjected(a, message);
+    const second = await signWithInjected(a, message);
+    if (first !== second) throw new Error("This wallet signs differently each time, so it can't lock Myrimdon. Use MetaMask or Rabby with a regular account");
+    return first;
+  };
+
+  const connect = () =>
+    run(async () => {
+      const a = await connectedAddress();
+      setAccount(a);
+      if (Vault.existsFor(a)) {
+        setStep({ name: 'signing', first: false });
+        const signature = await signWithInjected(a, unlockMessage(a));
+        onReady(new Engine(await Vault.unlock(a, signature)));
+        return;
+      }
+      setStep({ name: 'signing', first: true });
+      const signature = await signFresh(a);
+      if (Vault.legacyExists()) setStep({ name: 'move', account: a, signature });
+      else onReady(new Engine(await Vault.create(a, signature, Engine.newDevKey())));
+    });
+
+  // Auto-connect when arriving from the site's Connect button.
+  useEffect(() => {
+    if (hasWallet && window.location.hash.includes('connect')) {
+      window.history.replaceState(null, '', '#/app');
+      void connect();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const moveWallets = (s: Extract<GateStep, { name: 'move' }>) =>
+    run(async () => {
+      const data = await Vault.openWithPassword(pw);
+      onReady(new Engine(await Vault.lockToWallet(s.account, s.signature, data)));
+    });
+
+  const startFresh = (s: Extract<GateStep, { name: 'move' }>) => run(async () => onReady(new Engine(await Vault.create(s.account, s.signature, Engine.newDevKey()))));
+
+  const restore = () =>
+    run(async () => {
+      if (!file) throw new Error('Choose your backup file');
+      const kind = Vault.backupKind(file);
+      // Always ask the wallet: the user may have switched accounts since the last attempt.
+      const a = await connectedAddress();
+      setAccount(a);
+      if (kind.kind === 'wallet') {
+        if (kind.account.toLowerCase() !== a.toLowerCase()) throw new Error(`This backup belongs to ${short(kind.account)}. Switch to that account in your wallet, then try again`);
+        const signature = await signWithInjected(a, unlockMessage(a));
+        onReady(new Engine(await Vault.unlock(a, signature, file)));
+      } else {
+        // An old password backup: open it once, then lock it to this account.
+        if (Vault.existsFor(a)) throw new Error('This account already has Myrimdon wallets here. Connect a different account to restore this backup');
+        const data = await Vault.openWithPassword(pw, file);
+        const signature = await signFresh(a);
+        onReady(new Engine(await Vault.lockToWallet(a, signature, data)));
+      }
+    });
+
+  const restoreNeedsPassword = (() => {
+    if (!file) return false;
+    try {
+      return Vault.backupKind(file).kind === 'password';
+    } catch {
+      return false;
+    }
+  })();
+
   return (
     <div className="gate">
-      <a href="#/" className="gate-logo">
-        <Logo />
-      </a>
-      <form
-        className="card gate-card rise"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
-      >
-        <h1>{title}</h1>
-        <p className="note">
-          {mode === 'create'
-            ? 'Your dev wallet and every bundle wallet are made here and encrypted with this password. They never leave this browser.'
-            : mode === 'restore'
-              ? 'Pick the backup file you downloaded and enter the password you set when you made it.'
-              : 'Enter your password to open your wallets.'}
-        </p>
-        {mode === 'restore' && (
-          <label className="field">
-            <span>Backup file</span>
-            <input className="input" type="file" accept=".json,application/json" style={{ paddingTop: 8 }} onChange={async (e) => setFile((await e.target.files?.[0]?.text()) ?? null)} />
-          </label>
-        )}
-        <label className="field">
-          <span>Password</span>
-          <input className="input" type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} autoComplete={mode === 'create' ? 'new-password' : 'current-password'} />
-        </label>
-        {mode === 'create' && (
-          <label className="field">
-            <span>Repeat password</span>
-            <input className="input" type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} autoComplete="new-password" />
-            <small>There is no reset. Without this password and your backup file, the wallets are gone</small>
-          </label>
-        )}
-        {err && <div className="error">{err}</div>}
-        <button className="btn btn-primary btn-lg" disabled={busy}>
-          {busy ? 'Working…' : mode === 'create' ? 'Create wallet' : mode === 'restore' ? 'Restore' : 'Unlock'}
+      <header className="gate-top">
+        <a href="#/" className="gate-logo-inline">
+          <Logo />
+        </a>
+        <button className="btn btn-primary" disabled={busy || !hasWallet} onClick={() => void connect()}>
+          {account ? short(account) : 'Connect'}
         </button>
-        <div className="gate-alt">
-          {mode !== 'restore' && (
-            <button type="button" className="btn btn-ghost" onClick={() => setMode('restore')}>
-              Restore from a backup file
+      </header>
+
+      <div className="card gate-card rise">
+        {step.name === 'move' ? (
+          <form
+            className="gate-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void moveWallets(step);
+            }}
+          >
+            <h1>Move your wallets</h1>
+            <p className="note">
+              This browser has Myrimdon wallets locked with a password. Enter it once to move them to {short(step.account)}. After this you only connect your wallet, with no password.
+            </p>
+            <label className="field">
+              <span>Old password</span>
+              <input className="input" type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" />
+            </label>
+            {err && <div className="error">{err}</div>}
+            <button className="btn btn-primary btn-lg" disabled={busy || !pw}>
+              {busy ? 'Moving…' : 'Move wallets'}
             </button>
-          )}
-          {mode === 'restore' && (
-            <button type="button" className="btn btn-ghost" onClick={() => setMode(exists ? 'unlock' : 'create')}>
+            <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void startFresh(step)}>
+              Start with new wallets instead
+            </button>
+          </form>
+        ) : step.name === 'restore' ? (
+          <form
+            className="gate-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void restore();
+            }}
+          >
+            <h1>Restore from backup</h1>
+            <p className="note">Pick the backup file you downloaded. A backup only opens with the wallet account it was made with.</p>
+            <label className="field">
+              <span>Backup file</span>
+              <input className="input" type="file" accept=".json,application/json" style={{ paddingTop: 8 }} onChange={async (e) => setFile((await e.target.files?.[0]?.text()) ?? null)} />
+            </label>
+            {restoreNeedsPassword && (
+              <label className="field">
+                <span>Password for this older backup</span>
+                <input className="input" type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" />
+                <small>It moves to the wallet you connect, and won't need a password again</small>
+              </label>
+            )}
+            {err && <div className="error">{err}</div>}
+            <button className="btn btn-primary btn-lg" disabled={busy || !file || (restoreNeedsPassword && !pw) || !hasWallet}>
+              {busy ? 'Restoring…' : 'Connect and restore'}
+            </button>
+            <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => { setStep({ name: 'start' }); setErr(''); }}>
               Back
             </button>
-          )}
-        </div>
-      </form>
+          </form>
+        ) : (
+          <div className="gate-form">
+            <h1>Connect your wallet</h1>
+            <p className="note">
+              Myrimdon keeps your dev wallet and launch wallets in this browser, locked by a signature from your own wallet. No password. Signing sends nothing and costs nothing.
+            </p>
+            {step.name === 'signing' && (
+              <p className="note gate-hint">{step.first ? 'Sign the message in your wallet. The first time it asks twice, to check your wallet signs the same way each time' : 'Sign the message in your wallet to unlock'}</p>
+            )}
+            {!hasWallet && <div className="error">No browser wallet found. Install MetaMask or Rabby, or open this page in your wallet's browser</div>}
+            {err && <div className="error">{err}</div>}
+            <button className="btn btn-primary btn-lg" disabled={busy || !hasWallet} onClick={() => void connect()}>
+              {busy ? 'Waiting for your wallet…' : 'Connect wallet'}
+            </button>
+            <div className="gate-alt">
+              <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => { setStep({ name: 'restore' }); setErr(''); setPw(''); }}>
+                Restore from a backup file
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -174,11 +279,18 @@ function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
             {balance === null ? '…' : hype(balance)} <span className="muted">HYPE</span>
           </div>
           <button className="btn btn-ghost" style={{ justifyContent: 'flex-start' }} onClick={onLock}>
-            <Lock size={16} strokeWidth={1.5} /> Lock
+            <LogOut size={16} strokeWidth={1.5} /> Disconnect
           </button>
         </div>
       </aside>
       <main className="main">
+        <div className="app-top">
+          <span className="account-chip" title={engine.vault.account}>
+            <i />
+            <span className="mono">{short(engine.vault.account)}</span>
+          </span>
+          <button className="btn btn-secondary" onClick={onLock}>Disconnect</button>
+        </div>
         {page.name === 'new' && <NewLaunch engine={engine} balance={balance} onLaunched={(id) => (refresh(), setPage({ name: 'launch', id }))} goWallet={() => setPage({ name: 'wallet' })} />}
         {page.name === 'launches' && <Launches engine={engine} open={(id) => setPage({ name: 'launch', id })} newLaunch={() => setPage({ name: 'new' })} />}
         {page.name === 'launch' && <LaunchDetail engine={engine} id={page.id} onChange={refresh} back={() => setPage({ name: 'launches' })} />}
@@ -1140,7 +1252,7 @@ function WalletPage({ engine, balance, onChange }: { engine: Engine; balance: bi
               <label className="field">
                 <span>Private keys, one per line</span>
                 <textarea className="input mono" style={{ height: 96 }} value={importText} spellCheck={false} autoComplete="off" onChange={(e) => setImportText(e.target.value)} placeholder="0x…" />
-                <small>Or pick a keys file, like one exported from Myrimdon. Keys are encrypted with your password and stay in this browser</small>
+                <small>Or pick a keys file, like one exported from Myrimdon. Keys are locked to your connected wallet and stay in this browser</small>
               </label>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button className="btn btn-primary" disabled={!importText.trim() || !!busy} onClick={() => void doImport(importText)}>
@@ -1200,7 +1312,7 @@ function WalletPage({ engine, balance, onChange }: { engine: Engine; balance: bi
 
           <hr className="hairline" />
           <h2>Backup and export</h2>
-          <p className="note">The backup file holds every wallet, encrypted with your password. Download it again after each launch.</p>
+          <p className="note">The backup file holds every wallet, locked to your connected wallet account. Download it again after each launch.</p>
           <button className="btn btn-secondary" onClick={() => download(engine.vault.backupBlob(), `myrimdon-backup-${new Date().toISOString().slice(0, 10)}.json`)}>
             <Download size={16} strokeWidth={1.5} /> Download backup
           </button>

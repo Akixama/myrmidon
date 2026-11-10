@@ -1,6 +1,6 @@
-// Keys live only in this browser, encrypted with the user's password (PBKDF2 + AES-GCM).
-// The same encrypted file is what "Download backup" saves.
-import type { Address, Hex } from 'viem';
+// Keys live only in this browser, locked with a key made from the user's own wallet
+// signature (see unlockMessage). The same locked file is what "Download backup" saves.
+import { hexToBytes, type Address, type Hex } from 'viem';
 import { privateKeyToAddress } from 'viem/accounts';
 import type { LaunchpadId } from '@core/launchpad';
 
@@ -79,7 +79,12 @@ function migrate(d: VaultData, devAddress: (key: Hex) => Address): VaultData {
   return d;
 }
 
-interface Sealed {
+// Two ways a vault can be locked:
+//   v2 "wallet": the AES key comes from the user's signature over a fixed message
+//                (HKDF-SHA256). One vault per connected account. This is the normal way.
+//   v1 "password": the original PBKDF2 password vault. Only ever opened once, to move
+//                its wallets into a v2 vault, or to restore an old backup file.
+interface SealedPassword {
   app: 'myrmidon';
   v: 1;
   salt: string;
@@ -87,13 +92,46 @@ interface Sealed {
   data: string;
 }
 
-const STORAGE_KEY = 'myrmidon.vault.v1';
+interface SealedWallet {
+  app: 'myrmidon';
+  v: 2;
+  kind: 'wallet';
+  account: Address;
+  salt: string;
+  iv: string;
+  data: string;
+}
+
+type Sealed = SealedPassword | SealedWallet;
+
+const LEGACY_KEY = 'myrmidon.vault.v1';
+const walletStorageKey = (account: Address) => `myrmidon.vault.v2.${account.toLowerCase()}`;
 const ITERATIONS = 310_000;
 
 const b64 = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b)));
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const read = (key: string) => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
 
-async function deriveKey(password: string, salt: Uint8Array): Promise<CryptoKey> {
+/** The message the connected wallet signs. Its signature is the key to this account's wallets. */
+export function unlockMessage(account: Address): string {
+  return [
+    'Myrimdon wallet unlock',
+    '',
+    'Signing this unlocks the Myrimdon wallets saved in this browser for this account.',
+    'Only sign it on myrimdon.com. It sends no transaction and costs nothing.',
+    '',
+    `Account: ${account}`,
+    'Version: 1',
+  ].join('\n');
+}
+
+async function keyFromPassword(password: string, salt: Uint8Array): Promise<CryptoKey> {
   const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: salt as BufferSource, iterations: ITERATIONS, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, [
     'encrypt',
@@ -101,73 +139,118 @@ async function deriveKey(password: string, salt: Uint8Array): Promise<CryptoKey>
   ]);
 }
 
-async function seal(data: VaultData, key: CryptoKey, salt: Uint8Array): Promise<Sealed> {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(data)));
-  return { app: 'myrmidon', v: 1, salt: b64(salt), iv: b64(iv), data: b64(ct) };
+async function keyFromSignature(signature: Hex, salt: Uint8Array): Promise<CryptoKey> {
+  const base = await crypto.subtle.importKey('raw', hexToBytes(signature) as BufferSource, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: salt as BufferSource, info: new TextEncoder().encode('myrimdon-vault-v2') },
+    base,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
 }
+
+function parse(text: string): Sealed {
+  let s: Sealed;
+  try {
+    s = JSON.parse(text) as Sealed;
+  } catch {
+    throw new Error("That file isn't a Myrimdon backup");
+  }
+  if (s?.app !== 'myrmidon' || (s.v !== 1 && s.v !== 2)) throw new Error("That file isn't a Myrimdon backup");
+  return s;
+}
+
+async function open(s: Sealed, key: CryptoKey, wrong: string): Promise<VaultData> {
+  let plain: ArrayBuffer;
+  try {
+    plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(s.iv) as BufferSource }, key, unb64(s.data) as BufferSource);
+  } catch {
+    throw new Error(wrong);
+  }
+  return migrate(JSON.parse(new TextDecoder().decode(plain)) as VaultData, addr);
+}
+
+export type BackupKind = { kind: 'password' } | { kind: 'wallet'; account: Address };
 
 export class Vault {
   private constructor(
     public data: VaultData,
     private key: CryptoKey,
     private salt: Uint8Array,
+    /** The connected wallet account this vault is locked to. */
+    readonly account: Address,
   ) {}
 
-  static exists(): boolean {
-    try {
-      return !!localStorage.getItem(STORAGE_KEY);
-    } catch {
-      return false;
-    }
+  private get storageKey() {
+    return walletStorageKey(this.account);
   }
 
-  static async create(password: string, dev: Hex): Promise<Vault> {
+  /** True when this browser still has a password-locked vault from before wallet unlock. */
+  static legacyExists(): boolean {
+    return !!read(LEGACY_KEY);
+  }
+
+  static existsFor(account: Address): boolean {
+    return !!read(walletStorageKey(account));
+  }
+
+  static backupKind(text: string): BackupKind {
+    const s = parse(text);
+    return s.v === 2 ? { kind: 'wallet', account: s.account } : { kind: 'password' };
+  }
+
+  /** A brand new set of wallets for this account. */
+  static async create(account: Address, signature: Hex, dev: Hex): Promise<Vault> {
+    return Vault.lockToWallet(account, signature, migrate({ dev, launches: [] } as unknown as VaultData, addr));
+  }
+
+  /** Locks the given wallets to this account and saves them. */
+  static async lockToWallet(account: Address, signature: Hex, data: VaultData): Promise<Vault> {
     const salt = crypto.getRandomValues(new Uint8Array(16));
-    const v = new Vault(migrate({ dev, launches: [] } as unknown as VaultData, addr), await deriveKey(password, salt), salt);
+    const v = new Vault(data, await keyFromSignature(signature, salt), salt, account);
     await v.save();
     return v;
   }
 
-  static async unlock(password: string, raw?: string): Promise<Vault> {
-    const text = raw ?? localStorage.getItem(STORAGE_KEY);
-    if (!text) throw new Error('No wallet in this browser');
-    let s: Sealed;
-    try {
-      s = JSON.parse(text) as Sealed;
-    } catch {
-      throw new Error("That file isn't a Myrimdon backup");
-    }
-    if (s.app !== 'myrmidon' || s.v !== 1) throw new Error("That file isn't a Myrimdon backup");
+  /** Opens this account's wallets, from this browser or from a backup file. */
+  static async unlock(account: Address, signature: Hex, raw?: string): Promise<Vault> {
+    const text = raw ?? read(walletStorageKey(account));
+    if (!text) throw new Error('No Myrimdon wallets for this account in this browser');
+    const s = parse(text);
+    if (s.v !== 2) throw new Error('This backup is locked with a password');
+    if (s.account.toLowerCase() !== account.toLowerCase()) throw new Error(`This backup belongs to ${s.account.slice(0, 6)}…${s.account.slice(-4)}. Connect that account`);
     const salt = unb64(s.salt);
-    const key = await deriveKey(password, salt);
-    let plain: ArrayBuffer;
-    try {
-      plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(s.iv) as BufferSource }, key, unb64(s.data) as BufferSource);
-    } catch {
-      throw new Error('Wrong password');
-    }
-    const v = new Vault(migrate(JSON.parse(new TextDecoder().decode(plain)) as VaultData, addr), key, salt);
+    const key = await keyFromSignature(signature, salt);
+    const data = await open(s, key, "This signature didn't unlock the wallets. Your wallet may sign differently each time");
+    const v = new Vault(data, key, salt, account);
     if (raw) await v.save(); // restoring from a backup file
     return v;
   }
 
-  static forget() {
-    localStorage.removeItem(STORAGE_KEY);
+  /** Reads an old password vault (this browser's, or an old backup file) so it can be moved. */
+  static async openWithPassword(password: string, raw?: string): Promise<VaultData> {
+    const text = raw ?? read(LEGACY_KEY);
+    if (!text) throw new Error('No password wallets in this browser');
+    const s = parse(text);
+    if (s.v !== 1) throw new Error("This backup isn't locked with a password");
+    return open(s, await keyFromPassword(password, unb64(s.salt)), 'Wrong password');
   }
 
   async save(): Promise<void> {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(await seal(this.data, this.key, this.salt)));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, this.key, new TextEncoder().encode(JSON.stringify(this.data)));
+    const sealed: SealedWallet = { app: 'myrmidon', v: 2, kind: 'wallet', account: this.account, salt: b64(this.salt), iv: b64(iv), data: b64(ct) };
+    localStorage.setItem(this.storageKey, JSON.stringify(sealed));
   }
 
   /** Refresh encrypted data before taking over monitoring from another tab. */
   async refresh(): Promise<void> {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = read(this.storageKey);
     if (!raw) throw new Error('Wallet storage is missing');
-    const sealed = JSON.parse(raw) as Sealed;
-    if (sealed.salt !== b64(this.salt)) throw new Error('Wallet storage changed. Lock and unlock again');
-    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(sealed.iv) as BufferSource }, this.key, unb64(sealed.data) as BufferSource);
-    this.data = migrate(JSON.parse(new TextDecoder().decode(plain)) as VaultData, addr);
+    const sealed = parse(raw);
+    if (sealed.salt !== b64(this.salt)) throw new Error('Wallet storage changed. Disconnect and connect again');
+    this.data = await open(sealed, this.key, 'Wallet storage changed. Disconnect and connect again');
   }
 
   async update(fn: (d: VaultData) => void): Promise<void> {
@@ -175,8 +258,8 @@ export class Vault {
     await this.save();
   }
 
-  /** The encrypted vault as a file the user can keep. */
+  /** The locked vault as a file the user can keep. Restoring it needs the same wallet account. */
   backupBlob(): Blob {
-    return new Blob([localStorage.getItem(STORAGE_KEY) ?? ''], { type: 'application/json' });
+    return new Blob([read(this.storageKey) ?? ''], { type: 'application/json' });
   }
 }

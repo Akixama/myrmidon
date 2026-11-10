@@ -100,6 +100,21 @@ export async function connectedAddress(): Promise<Address> {
   return a;
 }
 
+/** Asks the browser wallet to sign `message` with `account` (personal_sign). Nothing is sent onchain. */
+export async function signWithInjected(account: Address, message: string): Promise<Hex> {
+  const eth = window.ethereum;
+  if (!eth) throw new Error('No browser wallet found');
+  return createWalletClient({ chain: elysium, transport: custom(eth) }).signMessage({ account, message });
+}
+
+/** Calls `onChange` when the user switches or disconnects accounts in their wallet. */
+export function watchAccounts(onChange: () => void): () => void {
+  const eth = window.ethereum as (EIP1193Provider & { removeListener?: (e: string, f: () => void) => void }) | undefined;
+  if (!eth?.on) return () => {};
+  eth.on('accountsChanged', onChange);
+  return () => eth.removeListener?.('accountsChanged', onChange);
+}
+
 export async function fundFromInjected(to: Address, value: bigint): Promise<Hex> {
   const eth = window.ethereum;
   if (!eth) throw new Error('No browser wallet found');

@@ -1268,3 +1268,64 @@ button.table-row:hover {
   .ladder { height: 80px; }
   .ladder-step span:not(.mono) { display: none; }
 }
+
+/* Wallet connect: gate top bar, app top bar, account chip */
+.gate {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0 16px 64px;
+}
+.gate-top {
+  width: 100%;
+  max-width: 1280px;
+  height: 64px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 64px;
+}
+.gate-form {
+  display: grid;
+  gap: 20px;
+}
+.gate-form h1 {
+  font-family: var(--serif);
+  font-weight: 400;
+  font-size: 34px;
+  line-height: 1.1;
+  margin: 0;
+}
+.gate-form .note { margin: -8px 0 0; }
+.gate-hint { color: var(--clay-ink) !important; }
+.app-top {
+  height: 56px;
+  padding: 0 32px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.account-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--deep);
+  font-size: 13px;
+}
+.account-chip i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--positive);
+}
+@media (max-width: 720px) {
+  .gate-top { margin-bottom: 32px; padding: 0; }
+  .app-top { padding: 0 16px; }
+}
