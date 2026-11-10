@@ -382,7 +382,7 @@ export class Engine {
       client.readContract({ address: token, abi: erc20, functionName: 'totalSupply' }),
       ...addrs.map((a) => client.readContract({ address: token, abi: erc20, functionName: 'balanceOf', args: [a] })),
     ]);
-    const holdings = addrs.map((address, i) => ({ address, label: i === 0 ? 'Dev wallet (creator)' : `Bundle wallet ${i}`, tokens: bals[i]!, pct: pctOf(bals[i]!, supply) }));
+    const holdings = addrs.map((address, i) => ({ address, label: i === 0 ? 'Dev wallet' : `Wallet ${i}`, tokens: bals[i]!, pct: pctOf(bals[i]!, supply) }));
     let sellAllQuote: bigint | null = null;
     try {
       sellAllQuote = await this.quoteSell(l, 100);

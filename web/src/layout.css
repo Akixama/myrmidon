@@ -735,7 +735,7 @@
 }
 .table-row {
   display: grid;
-  grid-template-columns: 2fr 80px 100px 160px 80px;
+  grid-template-columns: 2fr 140px 72px 96px 152px 72px;
   gap: 16px;
   align-items: center;
   height: 52px;
@@ -968,11 +968,12 @@ button.table-row:hover {
     grid-template-columns: 1fr;
   }
   .table-row {
-    grid-template-columns: 1fr 72px;
+    grid-template-columns: 1fr 80px;
   }
   .table-row > :nth-child(2),
-  .table-row > :nth-child(4),
-  .table-row > :nth-child(5) {
+  .table-row > :nth-child(3),
+  .table-row > :nth-child(5),
+  .table-row > :nth-child(6) {
     display: none;
   }
   .gate-logo {
@@ -1117,4 +1118,27 @@ button.table-row:hover {
     font-size: 12px;
     line-height: 16px;
   }
+}
+
+/* Launch page polish */
+.rank-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sell-wallet-row .btn-ghost {
+  opacity: 0;
+  transition: opacity 150ms var(--ease);
+}
+.sell-wallet-row:hover .btn-ghost,
+.sell-wallet-row:focus-within .btn-ghost {
+  opacity: 1;
+}
+@media (hover: none) {
+  .sell-wallet-row .btn-ghost {
+    opacity: 1;
+  }
+}
+.key-row {
+  grid-template-columns: 80px 1fr auto;
 }

@@ -33,16 +33,16 @@ const STEPS = [
   { n: 'I', title: 'Fund your dev wallet', body: 'Myrimdon makes a dev wallet in your browser. Send it HYPE on Elysium from MetaMask or Rabby in one click.' },
   { n: 'II', title: 'Line up your wallets', body: 'Name the token, set the dev buy, and choose up to 9 fresh wallets, 10 with your dev wallet, and how much each one buys.' },
   { n: 'III', title: 'See it before you sign', body: 'The whole launch runs against live Elysium state first, so you see the exact share each wallet will get.' },
-  { n: 'IV', title: 'Choose how wallets buy', body: 'Bundle mode puts the token, dev buy and every wallet buy in one transaction. Separate buys send each wallet after launch, with no same-block guarantee.' },
+  { n: 'IV', title: 'Launch, then sell your way', body: 'The token, the dev buy and every wallet buy land in one transaction. Later, sell 25, 50 or 100% from exactly the wallets you pick, or set take-profit steps.' },
 ];
 
 const FACTS = [
-  { k: 'Bundle mode protects the first buys', v: 'The launch and every wallet buy share one transaction, so no other trade can land between them.' },
+  { k: 'Nobody gets in between', v: 'The launch and every wallet buy share one transaction, so no sniper can trade before your wallets.' },
   { k: 'You are the creator', v: 'Your dev wallet launches the token itself through EIP-7702 and receives 100% of creator fees.' },
   { k: 'Keys stay with you', v: 'Wallet keys are encrypted with your password and kept in this browser. Download the backup file and keep it safe.' },
   { k: 'Bundle wallets need no gas', v: 'Selling or collecting from selected wallets is one transaction paid by your dev wallet.' },
   { k: 'Open contract', v: `Every launch runs through one small contract at ${short(KIT_ADDRESS)}, deployed at a fixed address.` },
-  { k: 'Price floors', v: 'Each buy and each sale has a 5% floor. In separate mode, a wallet buy can fail if the price moves too far.' },
+  { k: 'Price floors', v: 'Each buy and each sale has a 5% floor, so it reverts instead of filling at a bad price.' },
 ];
 
 export function Landing() {
@@ -64,9 +64,9 @@ export function Landing() {
 
       <section className="hero">
         <div className="hero-text rise">
-          <h1>Launch your token with up to ten wallets</h1>
+          <h1>Launch your token with ten wallets in the same block</h1>
           <p className="hero-sub">
-            Choose one-transaction bundles or separate wallet buys after launch. Set each wallet’s amount, then choose exactly which wallets to sell from. Keys stay in your browser.
+            Pick one of five Elysium launchpads. Your token, the dev buy and up to nine wallet buys land in one transaction, before anyone else can trade. Keys stay in your browser.
           </p>
           <div className="hero-actions">
             <a className="btn btn-primary btn-lg" href="#/app">

@@ -64,7 +64,7 @@ export function RankList({ rows, block, scale }: { rows: RankRow[]; block?: stri
     <div className="ranks">
       {rows.map((r, i) => (
         <div className="rank-row" key={i}>
-          <span className="mono rank-label">{r.label}</span>
+          <span className="rank-label">{r.label}</span>
           <span className="mono muted rank-addr">{r.address ? (r.address.length === 42 ? short(r.address) : r.address) : ''}</span>
           <span className="rank-bar">
             <i style={{ width: `${Math.max(2, (r.pct / max) * 100)}%`, background: i === 0 ? 'var(--clay)' : undefined }} />

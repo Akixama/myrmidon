@@ -573,8 +573,8 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
 function PreviewBody({ p, dev }: { p: Preview; dev: Address }) {
   const d = p.draft;
   const rows = [
-    { label: 'Dev wallet (creator)', address: dev as string, pct: p.devPct },
-    ...p.walletPct.map((pct, i) => ({ label: `Bundle wallet ${i + 1}`, address: p.bundle[i]!.account.address, pct })),
+    { label: 'Dev wallet', address: dev as string, pct: p.devPct },
+    ...p.walletPct.map((pct, i) => ({ label: `Wallet ${i + 1}`, address: p.bundle[i]!.account.address, pct })),
   ];
   return (
     <>
@@ -636,6 +636,7 @@ function Launches({ engine, open, newLaunch }: { engine: Engine; open: (id: stri
         <div className="card table">
           <div className="table-row table-headrow">
             <span>Token</span>
+            <span>Launchpad</span>
             <span>Wallets</span>
             <span>Status</span>
             <span>Block</span>
@@ -646,6 +647,7 @@ function Launches({ engine, open, newLaunch }: { engine: Engine; open: (id: stri
               <span>
                 <b style={{ fontWeight: 500 }}>${l.symbol}</b> <span className="secondary">{l.name}</span>
               </span>
+              <span className="secondary">{launchpadFor(l.launchpad ?? 'montra').name}</span>
               <span className="mono">{l.wallets.length + 1}</span>
               <span className={`status status-${l.status}`}>{l.status === 'live' ? 'Live' : l.status === 'pending' ? 'Pending' : 'Failed'}</span>
               <span className="stamp">{l.block ? `blk ${blockFmt(l.block)}` : ''}</span>
@@ -790,8 +792,8 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
 
   // wallets in picker order: dev (index -1) then bundle wallets (index 0..N-1)
   const pickerWallets = [
-    { label: 'Dev wallet (creator)', address: l.dev ?? '', idx: -1 },
-    ...l.wallets.map((w, i) => ({ label: `Bundle wallet ${i + 1}`, address: w.address, idx: i })),
+    { label: 'Dev wallet', address: l.dev ?? '', idx: -1 },
+    ...l.wallets.map((w, i) => ({ label: `Wallet ${i + 1}`, address: w.address, idx: i })),
   ];
 
   const act = async (name: string, fn: () => Promise<{ text: string; hash?: Hex }>) => {
@@ -816,7 +818,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
     const walletIndices = pickerWallets.filter((_, i) => sellSelected[i]).map((w) => w.idx);
     act(`sell${pct}`, async () => {
       const r = await engine.sell(l, pct, walletIndices);
-      return { text: `Sold ${pct}% from ${walletIndices.length} wallet(s). ${hype(r.received)} HYPE went to the dev wallet.`, hash: r.hash };
+      return { text: `Sold ${pct}% from ${walletIndices.length} wallet${walletIndices.length === 1 ? "" : "s"}. ${hype(r.received)} HYPE went to the dev wallet`, hash: r.hash };
     });
   };
 
@@ -862,7 +864,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
                 <div className="mono clay" style={{ fontSize: 32, lineHeight: '36px' }}>{st ? `${st.totalPct.toFixed(2)}%` : '…'}</div>
               </div>
               <div style={{ textAlign: 'right' }}>
-                <div className="secondary" style={{ fontSize: 13 }}>All wallets value</div>
+                <div className="secondary" style={{ fontSize: 13 }}>Selling all now</div>
                 <div className="mono" style={{ fontSize: 22, lineHeight: '28px' }}>{st ? (st.sellAllQuote === null ? 'No quote' : `≈ ${hype(st.sellAllQuote)} HYPE`) : '…'}</div>
               </div>
             </div>
@@ -882,7 +884,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
 
           <section className="card actions">
             <h2>Sell tokens</h2>
-            <p className="note">Choose the wallets to sell from. Dev is off by default. Sale proceeds go to dev.</p>
+            <p className="note">Pick the wallets to sell from. The dev wallet is off unless you tick it, and every sale pays the dev wallet.</p>
             <div className="sell-wallet-list">
               {pickerWallets.map((w, i) => (
                 <div className="sell-wallet-row" key={w.address}>
@@ -894,11 +896,11 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
                 </div>
               ))}
             </div>
-            <p className="note">Sell {sellSelected.filter(Boolean).length} selected wallet{sellSelected.filter(Boolean).length === 1 ? '' : 's'}:</p>
+            <p className="note">Sell from {sellSelected.filter(Boolean).length} wallet{sellSelected.filter(Boolean).length === 1 ? '' : 's'}</p>
             <div className="sell-row">
               {[25, 50, 100].map((p) => <button key={p} className={`btn ${sellPct === p ? 'btn-clay' : 'btn-secondary'}`} disabled={!!busy || monitoring || !sellSelected.some(Boolean)} onClick={() => { setSellPct(p); setMsg(null); }}>{p}%</button>)}
             </div>
-            {sellPct !== null && <button className="btn btn-danger" disabled={!!busy || monitoring || !sellSelected.some(Boolean)} onClick={() => void confirmSell()}>{busy?.startsWith('sell') ? 'Selling…' : `Confirm: sell ${sellPct}% of selected`}</button>}
+            {sellPct !== null && <button className="btn btn-danger" disabled={!!busy || monitoring || !sellSelected.some(Boolean)} onClick={() => void confirmSell()}>{busy?.startsWith('sell') ? 'Selling…' : `Sell ${sellPct}% from ${sellSelected.filter(Boolean).length} wallet${sellSelected.filter(Boolean).length === 1 ? '' : 's'}`}</button>}
             <hr className="hairline" />
             <button className="btn btn-secondary" disabled={!!busy || monitoring} onClick={() => void act('collect', async () => ({ text: "Moved bundle wallets' tokens and HYPE to your dev wallet", hash: await engine.collect(l) }))}>
               <ArrowDownToLine size={16} strokeWidth={1.5} /> {busy === 'collect' ? 'Collecting…' : 'Collect tokens & HYPE'}
@@ -957,8 +959,8 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
           <div className="take-profit-footer">
             {monitoring
               ? <button className="btn btn-secondary" onClick={() => { stopMonitor.current?.(); setMonitoring(false); }}>Pause monitoring</button>
-              : <button className="btn btn-clay" disabled={!orders.some(o => o.status === 'armed')} onClick={startMonitoring}>Start monitoring</button>}
-            <p className="note">Keep this page open and the wallet unlocked. Closing it pauses all steps. Each step saves a fixed token amount when added. A target triggers a sale attempt, not a guaranteed price; 5% slippage protection applies. No tokens leave the chosen wallet until a sale executes. <a href={`https://www.agoradex.app/token/${l.token}`} target="_blank" rel="noreferrer">Agora offers offline limit orders</a>.</p>
+              : <button className={`btn ${orders.some(o => o.status === 'armed') ? 'btn-clay' : 'btn-secondary'}`} disabled={!orders.some(o => o.status === 'armed')} onClick={startMonitoring}>Start monitoring</button>}
+            <p className="note">Steps only run while this tab is open and Myrimdon is unlocked. Each one sells a fixed amount once the market cap reaches its target, with a 5% price floor, so a sudden drop can skip it. For orders that run while you're away, use <a href={`https://www.agoradex.app/token/${l.token}`} target="_blank" rel="noreferrer">limit orders on Agora</a>.</p>
           </div>
           {ladderError && <div className="error">{ladderError}</div>}
         </section></>
@@ -969,7 +971,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
           <p className="note">Anyone with a key controls that wallet. Don't share your screen while this is open.</p>
           {l.wallets.map((w, i) => (
             <div key={w.address} className="key-row">
-              <span className="mono">W{i + 1}</span>
+              <span>Wallet {i + 1}</span>
               <a className="mono secondary" href={addressUrl(w.address)} target="_blank" rel="noreferrer">
                 {short(w.address)}
               </a>
