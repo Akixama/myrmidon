@@ -65,11 +65,17 @@ export async function bundleAuthorizations(accounts: PrivateKeyAccount[]): Promi
 }
 
 /** Sends `data` from the dev wallet to itself, so it runs KitAccount code (EIP-7702). */
-export async function sendAsKit(dev: PrivateKeyAccount, data: Hex, extra: SignedAuthorization[] = []): Promise<Hex> {
+export interface FeeOverride {
+  maxFeePerGas: bigint;
+  maxPriorityFeePerGas: bigint;
+}
+
+export async function sendAsKit(dev: PrivateKeyAccount, data: Hex, extra: SignedAuthorization[] = [], fees?: FeeOverride): Promise<Hex> {
   const w = walletFor(dev);
   const auths = [...extra];
   if (!(await isDelegated(dev.address))) auths.unshift(await w.signAuthorization({ contractAddress: KIT_ADDRESS, executor: 'self' }));
-  return w.sendTransaction(auths.length ? { to: dev.address, data, authorizationList: auths } : { to: dev.address, data });
+  const base = auths.length ? { to: dev.address, data, authorizationList: auths } : { to: dev.address, data };
+  return w.sendTransaction(fees ? { ...base, ...fees } : base);
 }
 
 // ---- funding from the user's own wallet (MetaMask, Rabby, …) ----

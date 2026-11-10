@@ -19,7 +19,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { launchGas } from '@core/deploy';
 import { deadlineIn, decodeExecute, encodeExecute, encodeKitLaunch, encodeSellAll, encodeSweepFor, encodeWalletBuy, kitAbi, kitCode, signController, type LaunchPlan, type SellLeg } from '@core/kit';
 import { encodeElysPumpLaunch, encodeKleosLaunch, encodePerpMeLaunch, encodePangeaLaunch, encodeLaunch, kleosTermsAbi, KLEOS_LAUNCHPAD, PANGEA_LAUNCHPAD, pangeaAbi, pangeaMetadataUri, minePangeaSalt, launchpadFor, newSalt, type LaunchpadId, type TokenInfo } from '@core/launchpad';
-import { bundleAuthorizations, client, elysium, ensureKitDeployed, sendAsKit, walletFor } from './chain';
+import { bundleAuthorizations, client, elysium, ensureKitDeployed, sendAsKit, walletFor, type FeeOverride } from './chain';
 import type { SavedWallet, StoredLaunch, Vault } from './vault';
 
 const erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'function totalSupply() view returns (uint256)']);
@@ -239,7 +239,7 @@ export class Engine {
     // ElysPump's direct launch alone used ~1.41M gas in a recent receipt; allow
     // additional room for KitAccount and every bundled swap.
     const gasUnits = d.launchpad !== 'montra' ? 1_900_000n + 180_000n * BigInt(count) : launchGas(count);
-    const walletGas = d.buyMode === 'separate' ? 600_000n * fees.maxFeePerGas! : 0n;
+    const walletGas = d.buyMode === 'separate' ? 1_500_000n * fees.maxFeePerGas! : 0n;
     const gasCost = gasUnits * fees.maxFeePerGas! + walletGas * BigInt(count);
     return {
       draft: { ...d, wallets: count, walletBuys: amounts },
@@ -291,11 +291,34 @@ export class Engine {
       const set = (patch: Partial<StoredLaunch>) => this.vault.update(() => Object.assign(launch, patch));
       try {
         await ensureKitDeployed(dev);
+        // Separate buys: each wallet sends its own buy. To land right behind the launch,
+        // every buy is signed before launch and sent the moment the launch goes out, so
+        // nothing waits on a confirmation. Elysium has no public mempool, so nobody can
+        // react to the launch before it is already in a block.
+        const amounts = d.walletBuys ?? wallets.map(() => d.eachBuy);
+        const pool = launchpadFor(d.launchpad).pool;
+        let launchFees: FeeOverride | undefined;
+        let presigned: Hex[] = [];
         if (d.buyMode === 'separate') {
-          const amounts = d.walletBuys ?? wallets.map(() => d.eachBuy);
+          const fees = await client.estimateFeesPerGas();
+          const tip = fees.maxPriorityFeePerGas ?? 0n;
+          // The launch pays the higher tip so it is ordered ahead of the buys behind it.
+          const launchTip = tip * 4n + 2n;
+          const buyTip = tip * 2n + 1n;
+          const maxFee = fees.maxFeePerGas! * 3n + launchTip;
+          launchFees = { maxFeePerGas: maxFee, maxPriorityFeePerGas: launchTip };
+          const buyGas = 450_000n;
+          // The preview priced each buy in launch order. If two buys swap places, the later
+          // one gets a little less, so every floor uses the worst rate seen in the preview.
+          const scale = 10n ** 18n;
+          const worstRate = p.minOuts.reduce<bigint | null>((m, o, j) => {
+            const r = (o * scale) / amounts[j]!;
+            return m === null || r < m ? r : m;
+          }, null) ?? 0n;
+
           const calls = await Promise.all(wallets.map(async (wallet, i) => {
             const balance = await this.balance(wallet.address);
-            const target = amounts[i]! + p.walletGas;
+            const target = amounts[i]! + buyGas * maxFee;
             return { target: wallet.address, value: target > balance ? target - balance : 0n, data: '0x' as Hex };
           }));
           const funding = calls.filter(call => call.value > 0n);
@@ -304,48 +327,79 @@ export class Engine {
             const funded = await client.waitForTransactionReceipt({ hash: fundingHash, timeout: 120_000 });
             if (funded.status !== 'success') throw new Error('Could not fund the selected wallets. Launch was not sent');
           }
+          presigned = await Promise.all(wallets.map(async (wallet, i) => {
+            const account = privateKeyToAccount(wallet.key);
+            const nonce = await client.getTransactionCount({ address: account.address, blockTag: 'pending' });
+            const amount = amounts[i]!;
+            return account.signTransaction({
+              chainId: elysium.id,
+              type: 'eip1559',
+              to: pool.router,
+              value: amount,
+              data: encodeWalletBuy(p.token, pool, amount, (amount * worstRate) / scale, account.address, deadlineIn(300)),
+              nonce,
+              gas: buyGas,
+              maxFeePerGas: maxFee,
+              maxPriorityFeePerGas: buyTip,
+            });
+          }));
         }
+
         const plan = this.plan(dev.address, p.launchData, d, d.buyMode === 'separate' ? [] : wallets.map((x) => x.address), d.buyMode === 'separate' ? [] : p.minOuts, p.fee);
-        const hash = await sendAsKit(dev, encodeKitLaunch(plan));
+        const hash = await sendAsKit(dev, encodeKitLaunch(plan), [], launchFees);
+        // Fire every pre-signed buy straight behind the launch.
+        const fastHashes = await Promise.all(presigned.map((raw) => client.sendRawTransaction({ serializedTransaction: raw }).catch(() => null)));
         await set({ txHash: hash });
         onSent?.(hash);
         const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
         if (r.status !== 'success') await set({ status: 'failed', block: r.blockNumber.toString() });
         else {
-          const token = tokenFromLogs(r.logs, launchpadFor(d.launchpad).pool.hooks) ?? p.token;
+          const token = tokenFromLogs(r.logs, pool.hooks) ?? p.token;
           await set({ status: 'live', token, block: r.blockNumber.toString() });
           if (d.buyMode === 'separate') {
-            const amounts = d.walletBuys ?? wallets.map(() => d.eachBuy);
-            const pool = launchpadFor(d.launchpad).pool;
-            const buyOne = async (wallet: typeof wallets[number], i: number): Promise<Hex> => {
+            const fast = await Promise.all(fastHashes.map(async (h) => {
+              if (!h) return null;
+              try {
+                const receipt = await client.waitForTransactionReceipt({ hash: h, timeout: 60_000 });
+                return receipt.status === 'success' ? { hash: h, block: receipt.blockNumber } : null;
+              } catch {
+                return null;
+              }
+            }));
+            // A wallet whose fast buy missed (token address or price changed) buys again
+            // against the live pool, one at a time.
+            const buyOne = async (wallet: typeof wallets[number], i: number): Promise<{ hash: Hex; block: bigint }> => {
               const account = privateKeyToAccount(wallet.key);
               const amount = amounts[i]!;
-              // Quote the actual post-launch pool for this wallet, rather than using
-              // the preview of a different, simultaneous bundle transaction.
               const before = await client.readContract({ address: token, abi: erc20, functionName: 'balanceOf', args: [account.address] });
-              const calls = [
+              const quoteCalls = [
                 { target: pool.router, value: amount, data: encodeWalletBuy(token, pool, amount, 0n, account.address, deadlineIn(300)) },
                 { target: token, value: 0n, data: encodeFunctionData({ abi: erc20, functionName: 'balanceOf', args: [account.address] }) },
               ];
-              const returns = decodeExecute(await this.simulate(account.address, encodeExecute(calls)));
+              const returns = decodeExecute(await this.simulate(account.address, encodeExecute(quoteCalls)));
               const after = decodeAbiParameters(parseAbiParameters('uint256'), returns[1]!)[0];
               const quoted = after - before;
               if (quoted <= 0n) throw new Error('The live pool quoted no tokens for this wallet');
               const data = encodeWalletBuy(token, pool, amount, minus(quoted, SLIPPAGE_BPS), account.address, deadlineIn(300));
-              const hash = await walletFor(account).sendTransaction({ to: pool.router, value: amount, data });
-              const receipt = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
+              const h = await walletFor(account).sendTransaction({ to: pool.router, value: amount, data });
+              const receipt = await client.waitForTransactionReceipt({ hash: h, timeout: 120_000 });
               if (receipt.status !== 'success') throw new Error(`Wallet ${i + 1} buy reverted`);
-              return hash;
+              return { hash: h, block: receipt.blockNumber };
             };
-            // Each completed buy changes the pool price. Quote the next wallet
-            // against that new state instead of racing all wallets on one quote.
-            const results: PromiseSettledResult<Hex>[] = [];
+            const results: PromiseSettledResult<{ hash: Hex; block: bigint }>[] = [];
             for (let i = 0; i < wallets.length; i++) {
+              const done = fast[i];
+              if (done) { results.push({ status: 'fulfilled', value: done }); continue; }
               try { results.push({ status: 'fulfilled', value: await buyOne(wallets[i]!, i) }); }
               catch (reason) { results.push({ status: 'rejected', reason }); }
             }
             const failed = results.flatMap((result, i) => result.status === 'rejected' ? [i + 1] : []);
-            await set({ separateBuyHashes: results.map(result => result.status === 'fulfilled' ? result.value : null), separateBuyFailed: failed, separateBuyErrors: results.map(result => result.status === 'rejected' ? (result.reason?.shortMessage ?? result.reason?.message ?? String(result.reason)).split('\n')[0] : null) });
+            await set({
+              separateBuyHashes: results.map(result => result.status === 'fulfilled' ? result.value.hash : null),
+              separateBuyBlocks: results.map(result => result.status === 'fulfilled' ? result.value.block.toString() : null),
+              separateBuyFailed: failed,
+              separateBuyErrors: results.map(result => result.status === 'rejected' ? (result.reason?.shortMessage ?? result.reason?.message ?? String(result.reason)).split('\n')[0] : null),
+            });
           }
         }
       } catch (err) {

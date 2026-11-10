@@ -1268,3 +1268,34 @@ button.table-row:hover {
   .ladder { height: 80px; }
   .ladder-step span:not(.mono) { display: none; }
 }
+
+/* Team allocation post */
+.team-post {
+  margin-top: 24px;
+  padding: 24px;
+  display: grid;
+  gap: 16px;
+}
+.team-post h2 { margin: 0; }
+.team-post .note { margin: 4px 0 0; }
+.team-post-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+.team-post-text {
+  margin: 0;
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--deep);
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+@media (max-width: 720px) {
+  .team-post-head { flex-direction: column; }
+}

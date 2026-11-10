@@ -44,6 +44,7 @@ export interface StoredLaunch {
   eachBuy: string;
   buyMode?: 'bundle' | 'separate';
   separateBuyHashes?: (Hex | null)[];
+  separateBuyBlocks?: (string | null)[]; // block each separate buy landed in
   separateBuyFailed?: number[];
   separateBuyErrors?: (string | null)[];
   createdAt: number;
