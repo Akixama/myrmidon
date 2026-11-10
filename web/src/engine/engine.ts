@@ -6,6 +6,7 @@ import {
   decodeFunctionResult,
   encodeFunctionData,
   getAddress,
+  keccak256,
   parseAbi,
   parseAbiItem,
   parseAbiParameters,
@@ -408,7 +409,9 @@ export class Engine {
         const plan = this.plan(dev.address, p.launchData, d, d.buyMode === 'separate' ? [] : wallets.map((x) => x.address), d.buyMode === 'separate' ? [] : p.minOuts, p.fee);
         const hash = await sendAsKit(dev, encodeKitLaunch(plan), [], launchFees);
         // Fire every pre-signed buy straight behind the launch.
-        const fastHashes = await Promise.all(presigned.map((raw) => client.sendRawTransaction({ serializedTransaction: raw }).catch(() => null)));
+        // A send error can mean the RPC lost its response after accepting the tx.
+        // Keep the deterministic hash and check for a receipt before any fallback.
+        const fastHashes = await Promise.all(presigned.map((raw) => client.sendRawTransaction({ serializedTransaction: raw }).catch(() => keccak256(raw))));
         await set({ txHash: hash });
         onSent?.(hash);
         const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
@@ -423,7 +426,9 @@ export class Engine {
                 const receipt = await client.waitForTransactionReceipt({ hash: h, timeout: 60_000 });
                 return receipt.status === 'success' ? { hash: h, block: receipt.blockNumber } : null;
               } catch {
-                return null;
+                // A timed-out receipt may still confirm later. Never send a second
+                // buy from this wallet until its first transaction is resolved.
+                return { hash: h, block: null };
               }
             }));
             // A wallet whose fast buy missed (token address or price changed) buys again
@@ -449,13 +454,17 @@ export class Engine {
             const results: PromiseSettledResult<{ hash: Hex; block: bigint }>[] = [];
             for (let i = 0; i < wallets.length; i++) {
               const done = fast[i];
+              if (done?.block === null) {
+                results.push({ status: 'rejected', reason: new Error(`Wallet ${i + 1} buy confirmation is delayed; check its transaction before retrying`) });
+                continue;
+              }
               if (done) { results.push({ status: 'fulfilled', value: done }); continue; }
               try { results.push({ status: 'fulfilled', value: await buyOne(wallets[i]!, i) }); }
               catch (reason) { results.push({ status: 'rejected', reason }); }
             }
             const failed = results.flatMap((result, i) => result.status === 'rejected' ? [i + 1] : []);
             await set({
-              separateBuyHashes: results.map(result => result.status === 'fulfilled' ? result.value.hash : null),
+              separateBuyHashes: results.map((result, i) => result.status === 'fulfilled' ? result.value.hash : fastHashes[i] ?? null),
               separateBuyBlocks: results.map(result => result.status === 'fulfilled' ? result.value.block.toString() : null),
               separateBuyFailed: failed,
               separateBuyErrors: results.map(result => result.status === 'rejected' ? (result.reason?.shortMessage ?? result.reason?.message ?? String(result.reason)).split('\n')[0] : null),
