@@ -2,7 +2,7 @@ import { ArrowDownToLine, ArrowUpRight, Check, Copy, Download, KeyRound, Layers,
 import { LAUNCHPADS, MONTRA_FEE_TIERS, launchpadFor, type LaunchpadId } from '@core/launchpad';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isAddress, parseEther, type Address, type Hex } from 'viem';
-import { addressUrl, connectedAddress, fundFromInjected, hasInjectedWallet, signWithInjected, txUrl, watchAccounts } from '../engine/chain';
+import { addressUrl, client, connectedAddress, fundFromInjected, hasInjectedWallet, signWithInjected, txUrl, watchAccounts } from '../engine/chain';
 import { Engine, MAX_DEV_PCT, MAX_WALLET_PCT, MAX_WALLETS, feeFor, type Draft, type LaunchState, type Preview } from '../engine/engine';
 import { currentMarketCapUsd } from '../engine/marketCap';
 import { Vault, unlockMessage, type StoredLaunch, type TakeProfitOrder } from '../engine/vault';
@@ -18,6 +18,13 @@ const errText = (e: unknown) => {
   if (/User rejected|denied/i.test(m)) return 'Cancelled in your wallet';
   return m.split('\n')[0]!.replace(/\.$/, '');
 };
+
+/** What the connected wallet pays for a launch: what the launch wallet is missing, plus a
+ * little extra for gas prices moving between the preview and the launch. */
+function payFromWallet(p: Preview): bigint {
+  const shortfall = p.devNeeded > p.balance ? p.devNeeded - p.balance : 0n;
+  return shortfall > 0n ? shortfall + shortfall / 100n + parseEther('0.0005') : 0n;
+}
 
 function download(blob: Blob, name: string) {
   const a = document.createElement('a');
@@ -236,9 +243,11 @@ function Gate({ onReady }: { onReady: (e: Engine) => void }) {
 function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
   const [page, setPage] = useState<Page>(() => (engine.launches().length ? { name: 'launches' } : { name: 'new' }));
   const [balance, setBalance] = useState<bigint | null>(null);
+  const [mainBalance, setMainBalance] = useState<bigint | null>(null);
   const [, bump] = useState(0);
   const refresh = useCallback(() => {
     engine.balance().then(setBalance, () => {});
+    engine.balance(engine.payout).then(setMainBalance, () => {});
     bump((x) => x + 1);
   }, [engine]);
   useEffect(() => {
@@ -272,11 +281,14 @@ function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
         </nav>
         <div className="side-foot">
           <div className="secondary" style={{ fontSize: 13 }}>
-            Dev wallet
+            Your wallet
           </div>
-          <CopyText text={engine.dev.address} />
+          <CopyText text={engine.payout} />
           <div className="mono" style={{ fontSize: 15, padding: '0 8px' }}>
-            {balance === null ? '…' : hype(balance)} <span className="muted">HYPE</span>
+            {mainBalance === null ? '…' : hype(mainBalance)} <span className="muted">HYPE</span>
+          </div>
+          <div className="side-launch-wallet muted" title={`Launch wallet ${engine.dev.address}`}>
+            Launch wallet <span className="mono">{short(engine.dev.address)}</span> · <span className="mono">{balance === null ? '…' : hype(balance)}</span>
           </div>
           <button className="btn btn-ghost" style={{ justifyContent: 'flex-start' }} onClick={onLock}>
             <LogOut size={16} strokeWidth={1.5} /> Disconnect
@@ -291,7 +303,7 @@ function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
           </span>
           <button className="btn btn-secondary" onClick={onLock}>Disconnect</button>
         </div>
-        {page.name === 'new' && <NewLaunch engine={engine} balance={balance} onLaunched={(id) => (refresh(), setPage({ name: 'launch', id }))} goWallet={() => setPage({ name: 'wallet' })} />}
+        {page.name === 'new' && <NewLaunch engine={engine} balance={balance} mainBalance={mainBalance} onLaunched={(id) => (refresh(), setPage({ name: 'launch', id }))} goWallet={() => setPage({ name: 'wallet' })} />}
         {page.name === 'launches' && <Launches engine={engine} open={(id) => setPage({ name: 'launch', id })} newLaunch={() => setPage({ name: 'new' })} />}
         {page.name === 'launch' && <LaunchDetail engine={engine} id={page.id} onChange={refresh} back={() => setPage({ name: 'launches' })} />}
         {page.name === 'wallet' && <WalletPage engine={engine} balance={balance} onChange={refresh} />}
@@ -319,10 +331,10 @@ function PageHead({ title, sub, right }: { title: string; sub?: ReactNode; right
 const amountOk = (s: string) => /^\d*\.?\d+$/.test(s.trim());
 const feePresets = [1, 2, 3, 5, 10] as const;
 
-function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; balance: bigint | null; onLaunched: (id: string) => void; goWallet: () => void }) {
+function NewLaunch({ engine, balance, mainBalance, onLaunched, goWallet }: { engine: Engine; balance: bigint | null; mainBalance: bigint | null; onLaunched: (id: string) => void; goWallet: () => void }) {
   const [f, setF] = useState({ launchpad: 'montra' as LaunchpadId, name: '', symbol: '', image: '', description: '', x: '', telegram: '', website: '', devBuy: '0.5', wallets: 5, eachBuy: '0.2', buyMode: 'bundle' as 'bundle' | 'separate', montraFeePct: 1, buyFeePct: '2', sellFeePct: '2' });
   const [preview, setPreview] = useState<Preview | null>(null);
-  const [state, setState] = useState<'idle' | 'simulating' | 'launching'>('idle');
+  const [state, setState] = useState<'idle' | 'simulating' | 'paying' | 'launching'>('idle');
   const [err, setErr] = useState('');
   const [sentHash, setSentHash] = useState<Hex | null>(null);
   const [source, setSource] = useState<'fresh' | 'mine'>('fresh');
@@ -419,11 +431,21 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
     }
   };
 
+  // What the launch wallet is missing for this launch; the connected wallet pays it.
+  const payAmount = preview ? payFromWallet(preview) : 0n;
+  const canPay = !!preview && (preview.enough || (mainBalance !== null && mainBalance > payAmount));
+
   const launch = async () => {
     if (!preview) return;
     setErr('');
-    setState('launching');
     try {
+      if (payAmount > 0n) {
+        setState('paying');
+        const paid = await fundFromInjected(engine.dev.address, payAmount);
+        const receipt = await client.waitForTransactionReceipt({ hash: paid, timeout: 120_000 });
+        if (receipt.status !== 'success') throw new Error('The payment from your wallet did not go through. Nothing was launched');
+      }
+      setState('launching');
       const l = await engine.launchToken(preview, setSentHash);
       if (l.status === 'failed') setErr(l.buyMode === 'separate' ? 'Launch reverted. Funded bundle wallets still hold their HYPE; export their keys from Wallets to recover it.' : 'The launch transaction reverted. Your HYPE was not spent, only gas');
       onLaunched(l.id);
@@ -645,11 +667,6 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
               <p className="note" style={{ maxWidth: 320 }}>
                 Simulate to see the exact share of supply the dev wallet and each bundle wallet will get. Nothing is sent and no HYPE moves.
               </p>
-              {balance !== null && balance === 0n && (
-                <button className="btn btn-secondary" onClick={goWallet}>
-                  Fund your dev wallet first
-                </button>
-              )}
             </div>
           ) : (
             <PreviewBody p={preview} dev={engine.dev.address} />
@@ -657,17 +674,15 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
           {err && <div className="error" style={{ marginTop: 16 }}>{err}</div>}
           {preview && (
             <div className="preview-actions">
-              {preview.enough ? (
-                <button className="btn btn-clay btn-lg" onClick={() => void launch()} disabled={imageUploading || state !== 'idle'}>
-                  {state === 'launching' ? (sentHash ? 'Waiting for the block…' : 'Signing…') : `Launch $${preview.draft.symbol}`}
-                </button>
-              ) : (
+              {canPay ? (
                 <>
-                  <div className="error">Not enough HYPE. Add {hype(preview.devNeeded - preview.balance)} more to your dev wallet</div>
-                  <button className="btn btn-secondary" onClick={goWallet}>
-                    Fund wallet
+                  <button className="btn btn-clay btn-lg" onClick={() => void launch()} disabled={imageUploading || state !== 'idle'}>
+                    {state === 'paying' ? 'Approve in your wallet…' : state === 'launching' ? (sentHash ? 'Waiting for the block…' : 'Signing…') : `Launch $${preview.draft.symbol}`}
                   </button>
+                  {payAmount > 0n && state === 'idle' && <p className="note launch-pay-note">Your wallet pays {hype(payAmount)} HYPE for this launch. Approve it when your wallet asks</p>}
                 </>
+              ) : (
+                <div className="error">Not enough HYPE in your wallet. This launch needs {hype(payAmount)} HYPE and your wallet has {mainBalance === null ? '…' : hype(mainBalance)}</div>
               )}
               {sentHash && (
                 <a className="btn btn-ghost" href={txUrl(sentHash)} target="_blank" rel="noreferrer">
@@ -727,8 +742,9 @@ function PreviewBody({ p, dev }: { p: Preview; dev: Address }) {
             </div>
           );
         })()}
-        <div className="costs-total"><dt>Paid from dev wallet</dt><dd className="mono">{hype(p.devNeeded)} HYPE</dd></div>
-        <div><dt>Dev wallet balance</dt><dd className="mono">{hype(p.balance)} HYPE</dd></div>
+        <div className="costs-total"><dt>Launch cost</dt><dd className="mono">{hype(p.devNeeded)} HYPE</dd></div>
+        {p.balance > 0n && <div><dt>Already in launch wallet</dt><dd className="mono">{hype(p.balance)} HYPE</dd></div>}
+        <div><dt>Paid from your wallet</dt><dd className="mono">{hype(payFromWallet(p))} HYPE</dd></div>
       </dl>
       <p className="note" style={{ marginTop: 12 }}>
         Simulated at blk {blockFmt(p.block)}. Token address {short(p.token)}. {d.launchpad === 'pangea' ? 'Bundle buys accept at least 95% of the simulated tokens; Pangea sets the dev buy in its launch.' : 'Minimum tokens received: 95% of the simulated amount.'}
@@ -944,7 +960,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
     const walletIndices = pickerWallets.filter((_, i) => sellSelected[i]).map((w) => w.idx);
     act(`sell${pct}`, async () => {
       const r = await engine.sell(l, pct, walletIndices);
-      return { text: `Sold ${pct}% from ${walletIndices.length} wallet${walletIndices.length === 1 ? "" : "s"}. ${hype(r.received)} HYPE went to the dev wallet`, hash: r.hash };
+      return { text: `Sold ${pct}% from ${walletIndices.length} wallet${walletIndices.length === 1 ? "" : "s"}. ${hype(r.received)} HYPE went to your wallet ${short(engine.payout)}`, hash: r.hash };
     });
   };
 
@@ -1010,7 +1026,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
 
           <section className="card actions">
             <h2>Sell tokens</h2>
-            <p className="note">Pick the wallets to sell from. The dev wallet is off unless you tick it, and every sale pays the dev wallet.</p>
+            <p className="note">Pick the wallets to sell from. The dev wallet is off unless you tick it. Every sale pays your connected wallet.</p>
             <div className="sell-wallet-list">
               {pickerWallets.map((w, i) => (
                 <div className="sell-wallet-row" key={w.address}>
@@ -1247,7 +1263,7 @@ function StartOver({ engine, onChange }: { engine: Engine; onChange: () => void 
 
 function WalletPage({ engine, balance, onChange }: { engine: Engine; balance: bigint | null; onChange: () => void }) {
   const [fund, setFund] = useState('5');
-  const [to, setTo] = useState('');
+  const [to, setTo] = useState<string>(engine.payout);
   const [amt, setAmt] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string; hash?: Hex } | null>(null);
@@ -1296,7 +1312,7 @@ function WalletPage({ engine, balance, onChange }: { engine: Engine; balance: bi
       <PageHead title="Wallet" sub="The dev wallet launches, buys and receives every sale" />
       <div className="wallet-grid">
         <section className="card wallet-main">
-          <div className="secondary" style={{ fontSize: 13 }}>Dev wallet balance</div>
+          <div className="secondary" style={{ fontSize: 13 }}>Launch wallet balance</div>
           <div className="mono" style={{ fontSize: 32, lineHeight: '36px' }}>
             {balance === null ? '…' : hype(balance)} <span className="muted" style={{ fontSize: 18 }}>HYPE</span>
           </div>
@@ -1304,7 +1320,7 @@ function WalletPage({ engine, balance, onChange }: { engine: Engine; balance: bi
             <span className="mono" style={{ wordBreak: 'break-all' }}>{dev}</span>
             <CopyText text={dev} label="Copy" />
           </div>
-          <p className="note">Send HYPE on Elysium (chain 99901) to this address, or top it up from your browser wallet.</p>
+          <p className="note">Myrimdon's launch wallet sends your launches. You don't need to fund it: each launch takes what it needs from your connected wallet, and every sale pays your connected wallet.</p>
           <div className="inline-form">
             <span className="input-suffix" style={{ flex: 1 }}>
               <input className="input mono" inputMode="decimal" value={fund} onChange={(e) => setFund(e.target.value)} />

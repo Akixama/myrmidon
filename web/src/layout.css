@@ -1353,3 +1353,14 @@ button.table-row:hover {
 @media (max-width: 720px) {
   .start-over-row { flex-direction: column; }
 }
+
+/* Connected wallet as the money wallet */
+.side-launch-wallet {
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 16px;
+}
+.launch-pay-note {
+  flex-basis: 100%;
+  margin: 0;
+}
