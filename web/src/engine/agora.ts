@@ -113,6 +113,7 @@ export const launchpadLabel = (id: string) => LAUNCHPAD_LABELS[id] ?? id.charAt(
 
 export const usd = (n: number) => {
   if (!Number.isFinite(n)) return '—';
+  if (n === 0) return '$0';
   if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
   if (n >= 1e6) return `$${(n / 1e6).toFixed(2)}M`;
   if (n >= 1e3) return `$${(n / 1e3).toFixed(1)}K`;
@@ -129,7 +130,7 @@ export const priceFmt = (n: number) => {
 };
 
 export const pct = (n: number | null | undefined) => {
-  if (n === null || n === undefined || !Number.isFinite(n)) return '—';
+  if (n === null || n === undefined || !Number.isFinite(n) || n === 0) return '—';
   const v = n * 100;
   return `${v > 0 ? '+' : ''}${Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1)}%`;
 };

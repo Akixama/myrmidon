@@ -37,12 +37,19 @@ const PADS = ['montra', 'elyspump', 'kleos', 'perpme', 'pangea', 'ascend', 'volt
 
 function TokenIcon({ t, size = 32 }: { t: { image: string | null; symbol: string }; size?: number }) {
   const [broken, setBroken] = useState(false);
-  return t.image && !broken ? (
-    <img className="tk-icon" src={t.image} alt="" width={size} height={size} loading="lazy" onError={() => setBroken(true)} />
-  ) : (
-    <span className="tk-icon tk-icon-empty" style={{ width: size, height: size, fontSize: size * 0.4 }}>{t.symbol.slice(0, 1).toUpperCase()}</span>
+  // The ticker's first letter sits underneath, so a missing or blank picture still reads.
+  return (
+    <span className="tk-icon tk-icon-empty" style={{ width: size, height: size, fontSize: Math.round(size * 0.4) }}>
+      {(t.symbol.replace(/[^\p{L}\p{N}]/gu, '').slice(0, 1) || '?').toUpperCase()}
+      {t.image && !broken && <img src={t.image} alt="" width={size} height={size} loading="lazy" onError={() => setBroken(true)} />}
+    </span>
   );
 }
+
+/** A figure that is zero reads quietly. */
+const zeroClass = (n: number | undefined) => (!n ? 'muted' : '');
+/** Agora caps its 24h trade count at 5000. */
+const tradesText = (n: number | undefined) => (!n ? '0' : n >= 5000 ? '5,000+' : n.toLocaleString('en-US'));
 
 const changeClass = (n: number | undefined) => (n === undefined || !Number.isFinite(n) || n === 0 ? 'muted' : n > 0 ? 'up' : 'down');
 
@@ -135,15 +142,15 @@ export function TokenList({ open }: { open: (address: Address) => void }) {
             <span className="mono muted">{age(t.createdAt)}</span>
             <span className="mono num">{usd(t.marketCapUsd)}</span>
             <span className={`mono num ${changeClass(t.change?.['24h'])}`}>{pct(t.change?.['24h'])}</span>
-            <span className="mono num">{usd((t.volumeHype?.['24h'] ?? 0) * hypeUsd)}</span>
-            <span className="mono num muted">{t.trades24h ?? 0}</span>
+            <span className={`mono num ${zeroClass(t.volumeHype?.['24h'])}`}>{usd((t.volumeHype?.['24h'] ?? 0) * hypeUsd)}</span>
+            <span className="mono num muted">{tradesText(t.trades24h)}</span>
           </button>
         ))}
       </div>
       {rows && rows.length < total && (
         <button className="btn btn-secondary" style={{ marginTop: 16 }} onClick={() => setLimit((n) => n + 50)}>Show more</button>
       )}
-      <p className="note" style={{ marginTop: 16 }}>Prices, charts and holders from <a href="https://www.agoradex.app" target="_blank" rel="noreferrer">Agora</a>'s public feed.</p>
+      <p className="note" style={{ marginTop: 16 }}>Prices, charts and holders from <a href="https://www.agoradex.app" target="_blank" rel="noreferrer">Agora</a>'s public feed. Charts by <a href="https://www.tradingview.com" target="_blank" rel="noreferrer">TradingView</a></p>
     </div>
   );
 }
@@ -194,7 +201,7 @@ export function TokenPage({ engine, address, back, onBought }: { engine: Engine;
               <h1>${t.symbol}</h1>
               <div className="tk-head-sub secondary">
                 <span>{t.name}</span>
-                <span>{launchpadLabel(t.launchpad)}</span>
+                {launchpadLabel(t.launchpad).toLowerCase() !== t.name.toLowerCase() && <span>{launchpadLabel(t.launchpad)}</span>}
                 <span className="mono">{age(t.createdAt)} old</span>
                 <CopyText text={t.address} />
                 {Object.entries(t.links ?? {}).filter(([, v]) => /^https:\/\//.test(v)).map(([k, v]) => (
@@ -208,9 +215,9 @@ export function TokenPage({ engine, address, back, onBought }: { engine: Engine;
             <Stat label="Market cap" value={usd(t.marketCapUsd)} />
             <Stat label="Price" value={priceFmt(t.priceUsd)} />
             <Stat label="24h" value={pct(t.change?.['24h'])} cls={changeClass(t.change?.['24h'])} />
-            <Stat label="Volume 24h" value={usd((t.volumeHype?.['24h'] ?? 0) * hypeUsd)} />
+            <Stat label="Volume 24h" value={usd((t.volumeHype?.['24h'] ?? 0) * hypeUsd)} cls={zeroClass(t.volumeHype?.['24h'])} />
             <Stat label="Holders" value={holders ? holders.count.toLocaleString('en-US') : t.holders ? t.holders.toLocaleString('en-US') : '—'} />
-            <Stat label="Trades 24h" value={String(t.trades24h ?? 0)} />
+            <Stat label="Trades 24h" value={tradesText(t.trades24h)} />
           </div>
           <div className="detail-grid tk-grid">
             <div className="tk-main">
@@ -250,6 +257,10 @@ function Stat({ label, value, cls }: { label: string; value: string; cls?: strin
   );
 }
 
+// Candles in the site's green and red, a step quieter so the chart sits in the black glaze.
+const CANDLE_UP = '#4a9e76';
+const CANDLE_DOWN = '#bd5450';
+
 function McapChart({ address, range, scale }: { address: Address; range: Range; scale: number }) {
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
@@ -260,14 +271,14 @@ function McapChart({ address, range, scale }: { address: Address; range: Range; 
     if (!box.current) return;
     const c = createChart(box.current, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: '#8a847a', fontFamily: 'Geist Mono, ui-monospace, monospace', fontSize: 11 },
+      layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: '#8a847a', fontFamily: 'Geist Mono, ui-monospace, monospace', fontSize: 11, attributionLogo: false },
       grid: { vertLines: { color: 'rgba(239,233,222,0.04)' }, horzLines: { color: 'rgba(239,233,222,0.04)' } },
       rightPriceScale: { borderColor: 'rgba(239,233,222,0.08)' },
       timeScale: { borderColor: 'rgba(239,233,222,0.08)', timeVisible: true, secondsVisible: false },
       crosshair: { mode: CrosshairMode.Normal },
       localization: { priceFormatter: (v: number) => usd(v) },
     });
-    series.current = c.addCandlestickSeries({ upColor: '#4cc38a', downColor: '#e5484d', borderVisible: false, wickUpColor: '#4cc38a', wickDownColor: '#e5484d', priceFormat: { type: 'custom', formatter: (v: number) => usd(v), minMove: 0.01 } });
+    series.current = c.addCandlestickSeries({ upColor: CANDLE_UP, downColor: CANDLE_DOWN, borderVisible: false, wickUpColor: CANDLE_UP, wickDownColor: CANDLE_DOWN, priceFormat: { type: 'custom', formatter: (v: number) => usd(v), minMove: 0.01 } });
     chart.current = c;
     return () => { c.remove(); chart.current = null; series.current = null; };
   }, []);
@@ -308,7 +319,7 @@ function TradeList({ trades, hypeUsd, supply }: { trades: Trade[] | null; hypeUs
         <a key={`${x.tx}-${i}`} className="tk-row" href={txUrl(x.tx as Hex)} target="_blank" rel="noreferrer">
           <span className="mono muted">{age(x.time)}</span>
           <span className={x.side === 'buy' ? 'up' : 'down'}>{x.side === 'buy' ? 'Buy' : 'Sell'}</span>
-          <span className="mono num">{x.amountBase.toFixed(x.amountBase < 1 ? 3 : 2)} HYPE</span>
+          <span className="mono num">{x.amountBase > 0 && x.amountBase < 0.001 ? '<0.001' : x.amountBase.toFixed(x.amountBase < 1 ? 3 : 2)} HYPE</span>
           <span className="mono num">{usd(x.priceBase * supply * hypeUsd)}</span>
           <span className="mono muted">{x.wallet ? short(x.wallet) : x.kind === 'arbitrage' ? 'Arbitrage' : '—'}</span>
         </a>
@@ -379,7 +390,7 @@ function BuyPanel({ engine, t, onBought }: { engine: Engine; t: MarketToken; onB
   const v4 = (t.pools ?? []).filter((p) => /^0x[0-9a-fA-F]{64}$/.test(p.pool));
   const toggle = (a: Address) =>
     setPicked((xs) => (xs.includes(a) ? xs.filter((x) => x !== a) : xs.length >= MAX_BUY_WALLETS ? xs : [...xs, a]));
-  const amountFor = (a: Address) => (same ? each : amounts[a] ?? each);
+  const amountFor = (a: Address) => (same || picked.length < 2 ? each : amounts[a] ?? each);
   const valid = picked.length > 0 && picked.every((a) => amountOk(amountFor(a)));
   const total = valid ? picked.reduce((s, a) => s + parseEther(amountFor(a)), 0n) : 0n;
 
@@ -438,14 +449,12 @@ function BuyPanel({ engine, t, onBought }: { engine: Engine; t: MarketToken; onB
         <h2>Buy ${t.symbol}</h2>
         <span className="mono muted">{picked.length} / {Math.min(MAX_BUY_WALLETS, wallets.length)}</span>
       </div>
-      <div className="segmented" style={{ margin: '4px 0 10px' }}>
+      <div className="segmented" style={{ margin: '8px 0' }}>
         <button className={mode === 'bundle' ? 'on' : ''} onClick={() => setMode('bundle')}>One transaction</button>
         <button className={mode === 'separate' ? 'on' : ''} onClick={() => setMode('separate')}>Separate buys</button>
       </div>
       <p className="note">
-        {mode === 'bundle'
-          ? 'Your dev wallet buys for every wallet in one transaction. Charts show one buy'
-          : "Each wallet sends its own buy, so charts show each one as a buyer. Post which wallets are your team's"}
+        {mode === 'bundle' ? 'Your dev wallet buys for all of them at once' : "Each wallet buys on its own. Post your team's wallets"}
         {mode === 'separate' && picked.length > 0 && (
           <> · <button type="button" className="link-btn" onClick={() => { void navigator.clipboard.writeText(picked.join('\n')).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}>{copied ? 'Copied' : 'Copy addresses'}</button></>
         )}
@@ -465,18 +474,17 @@ function BuyPanel({ engine, t, onBought }: { engine: Engine; t: MarketToken; onB
         ))}
       </div>
       {wallets.length < 2 && <p className="note">Add wallets on the Wallet page to buy with more than one.</p>}
-      <div className="segmented" style={{ marginTop: 16 }}>
-        <button className={same ? 'on' : ''} onClick={() => setSame(true)}>Same amount</button>
-        <button className={!same ? 'on' : ''} onClick={() => setSame(false)}>Each its own</button>
+      <div className="tk-amount-head">
+        <span>{same ? 'HYPE per wallet' : 'HYPE for each wallet'}</span>
+        {picked.length > 1 && <button type="button" className="link-btn" onClick={() => setSame((v) => !v)}>{same ? 'Set each' : 'Same for all'}</button>}
       </div>
-      {same ? (
-        <label className="field" style={{ marginTop: 12 }}>
-          <span>HYPE per wallet</span>
-          <input className="input mono" inputMode="decimal" value={each} onChange={(e) => setEach(e.target.value)} />
+      {same || picked.length < 2 ? (
+        <div className="field">
+          <input className="input mono" inputMode="decimal" aria-label="HYPE per wallet" value={each} onChange={(e) => setEach(e.target.value)} />
           <div className="tk-quick">
             {QUICK.map((x) => <button key={x} type="button" className="fee-preset" aria-pressed={each === x} onClick={() => setEach(x)}>{x}</button>)}
           </div>
-        </label>
+        </div>
       ) : (
         <div className="tk-each">
           {picked.map((a) => (
