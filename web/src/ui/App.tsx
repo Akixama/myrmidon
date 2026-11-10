@@ -676,6 +676,9 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
   const [marketCap, setMarketCap] = useState<number | null>(null);
   const [monitoring, setMonitoring] = useState(false);
   const [ladderError, setLadderError] = useState('');
+  const targetNum = Number(targetCap);
+  const targetOk = targetCap !== '' && Number.isFinite(targetNum) && targetNum > 0 && (marketCap === null || targetNum > marketCap);
+  const targetHint = targetCap !== '' && marketCap !== null && Number.isFinite(targetNum) && targetNum <= marketCap ? `Set a target above the current ${usdFull(marketCap)}` : '';
   const stopMonitor = useRef<(() => void) | null>(null);
   const checking = useRef(false);
   useEffect(() => { setSellSelected([false, ...(l?.wallets ?? []).map(() => true)]); setSellPct(null); setStepWallet(l?.wallets.length ? '0' : '-1'); }, [id]);
@@ -685,6 +688,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
     if (l?.token) {
       engine.state(l).then((s) => alive.current && setSt(s), () => {});
       Promise.all(l.wallets.map(w => engine.balance(w.address))).then(b => alive.current && setBundleHype(b), () => {});
+      currentMarketCapUsd(l.token).then(c => alive.current && setMarketCap(c), () => {});
     }
   }, [engine, l]);
   useEffect(() => {
@@ -922,47 +926,59 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
           <div className="take-profit-head">
             <div>
               <h2>Take profit</h2>
-              <p className="note">Sell a set share from one wallet when the token reaches your target market cap.</p>
+              <p className="note">Sell part of one wallet when the market cap reaches a target</p>
             </div>
             <div className="take-profit-status">
-              <span className={monitoring ? 'status status-live' : 'status status-pending'}>{monitoring ? 'Monitoring' : 'Paused'}</span>
-              {marketCap !== null && <span className="mono secondary">Now ${Math.round(marketCap).toLocaleString()}</span>}
+              <span className={monitoring ? 'status status-live' : 'status status-pending'}>{monitoring ? 'Watching' : 'Paused'}</span>
+              {marketCap === null && <span className="mono muted">Market cap unavailable</span>}
             </div>
           </div>
+
+          <Ladder now={marketCap} steps={orders.map(o => ({ id: o.id, target: o.targetMarketCapUsd, label: `${o.percent}% · ${(pickerWallets.find(w => w.idx === o.walletIndex)?.label ?? 'Wallet').replace('Dev wallet', 'Dev')}`, status: o.status }))} />
+
           <div className="take-profit-form">
-            <label className="field"><span>Wallet to sell</span>
-              <select className="input" value={stepWallet} onChange={e => setStepWallet(e.target.value)}>
+            <label className="field"><span>Wallet</span>
+              <select className="input" value={stepWallet} disabled={monitoring} onChange={e => setStepWallet(e.target.value)}>
                 {pickerWallets.map(w => <option key={w.idx} value={w.idx}>{w.label} · {short(w.address)}</option>)}
               </select>
             </label>
-            <label className="field"><span>Target market cap (USD)</span><input className="input" type="number" min="1" step="1" placeholder="10000" value={targetCap} onChange={e => setTargetCap(e.target.value)} /></label>
-            <label className="field"><span>Share of this wallet</span>
-              <select className="input" value={stepPct} onChange={e => setStepPct(e.target.value)}>
-                {[10, 25, 50, 75, 100].map(p => <option key={p} value={p}>{p}%</option>)}
-              </select>
+            <label className="field"><span>Target market cap</span>
+              <span className="input-prefix">
+                <em>$</em>
+                <input className="input mono" inputMode="decimal" placeholder={marketCap !== null ? String(Math.ceil(marketCap * 3 / 1000) * 1000) : '10000'} value={targetCap} disabled={monitoring} onChange={e => { setTargetCap(e.target.value.replace(/[^\d.]/g, '')); setLadderError(''); }} />
+              </span>
             </label>
-            <button className="btn btn-secondary" disabled={!st || monitoring} onClick={() => void addStep()}>Add step</button>
+            <div className="field"><span>Share of that wallet</span>
+              <div className="fee-presets" role="group" aria-label="Share of that wallet">
+                {[10, 25, 50, 75, 100].map(p => <button key={p} type="button" className="fee-preset" aria-pressed={stepPct === String(p)} disabled={monitoring} onClick={() => setStepPct(String(p))}>{p}%</button>)}
+              </div>
+            </div>
+            <button className="btn btn-secondary" disabled={!st || monitoring || !targetOk} onClick={() => void addStep()}>Add step</button>
           </div>
+          {(targetHint || ladderError) && <div className={ladderError ? 'error' : 'note'} style={{ marginTop: -8 }}>{ladderError || targetHint}</div>}
+
           {orders.length > 0 && <div className="take-profit-list">
             {orders.slice().sort((a, b) => a.targetMarketCapUsd - b.targetMarketCapUsd).map(o => (
               <div className="take-profit-row" key={o.id}>
-                <span className="mono">${o.targetMarketCapUsd.toLocaleString()}</span>
-                <span>{o.percent}% · {pickerWallets.find(w => w.idx === o.walletIndex)?.label ?? 'Wallet'}</span>
-                <span className={`status status-${o.status === 'filled' ? 'live' : o.status === 'armed' ? 'pending' : 'failed'}`}>{o.status === 'review' ? 'Check transaction' : o.status === 'sending' ? 'Sending…' : o.status}</span>
-                {o.error && <span className="secondary" title={o.error}>Sale failed</span>}
-                {o.txHash && <a href={txUrl(o.txHash)} target="_blank" rel="noreferrer">View tx</a>}
-                {o.status !== 'sending' && <button className="btn btn-ghost" disabled={monitoring} onClick={() => void removeStep(o.id)}>{o.status === 'armed' ? 'Remove' : 'Clear'}</button>}
+                <span className="mono num">{usdFull(o.targetMarketCapUsd)}</span>
+                <span>{o.percent}% of {pickerWallets.find(w => w.idx === o.walletIndex)?.label ?? 'wallet'}</span>
+                <span className={`status status-${o.status === 'filled' ? 'live' : o.status === 'armed' || o.status === 'sending' ? 'pending' : 'failed'}`}>{stepStatus(o.status)}</span>
+                <span className="take-profit-row-actions">
+                  {o.error && <span className="secondary" title={o.error}>Sale failed</span>}
+                  {o.txHash && <a href={txUrl(o.txHash)} target="_blank" rel="noreferrer">Transaction</a>}
+                  {o.status !== 'sending' && <button className="btn btn-ghost" disabled={monitoring} onClick={() => void removeStep(o.id)}>{o.status === 'armed' ? 'Remove' : 'Clear'}</button>}
+                </span>
               </div>
             ))}
           </div>}
-          {orders.some(o => o.status === 'review') && <p className="note">A sale may have been sent before this page closed. Check its transaction and wallet balance before clearing that step.</p>}
+          {orders.some(o => o.status === 'review') && <p className="note">A sale may have gone out before this page closed. Check its transaction and the wallet balance before clearing that step.</p>}
+
           <div className="take-profit-footer">
             {monitoring
-              ? <button className="btn btn-secondary" onClick={() => { stopMonitor.current?.(); setMonitoring(false); }}>Pause monitoring</button>
-              : <button className={`btn ${orders.some(o => o.status === 'armed') ? 'btn-clay' : 'btn-secondary'}`} disabled={!orders.some(o => o.status === 'armed')} onClick={startMonitoring}>Start monitoring</button>}
-            <p className="note">Steps only run while this tab is open and Myrimdon is unlocked. Each one sells a fixed amount once the market cap reaches its target, with a 5% price floor, so a sudden drop can skip it. For orders that run while you're away, use <a href={`https://www.agoradex.app/token/${l.token}`} target="_blank" rel="noreferrer">limit orders on Agora</a>.</p>
+              ? <button className="btn btn-secondary" onClick={() => { stopMonitor.current?.(); setMonitoring(false); }}>Pause</button>
+              : <button className={`btn ${orders.some(o => o.status === 'armed') ? 'btn-clay' : 'btn-secondary'}`} disabled={!orders.some(o => o.status === 'armed')} onClick={startMonitoring}>Start watching</button>}
+            <p className="note">Steps run only while this tab stays open and unlocked, with a 5% price floor. For orders that run while you're away, use <a href={`https://www.agoradex.app/token/${l.token}`} target="_blank" rel="noreferrer">limit orders on Agora</a>.</p>
           </div>
-          {ladderError && <div className="error">{ladderError}</div>}
         </section></>
       )}
 
@@ -980,7 +996,44 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
           ))}
         </section>
       )}
-      <div className="remove-launch"><button className="btn btn-ghost" disabled={!!busy || monitoring || orders.some(o => o.status === 'armed' || o.status === 'sending')} onClick={() => void toggleRemoved()}>{l.archived ? 'Restore launch to list' : 'Remove launch from list'}</button><span className="note">{l.archived ? 'This launch and its wallets are saved in this browser.' : 'Your wallet keys and launch history stay saved. Removing a launch does not change its token or move funds.'}</span></div>
+      <div className="remove-launch"><span className="note">{l.archived ? 'Hidden from your launches list. Its wallets and keys are still saved here.' : 'Hide this launch from your list. Its wallets and keys stay saved, and nothing onchain changes.'}</span><button className="btn btn-secondary" disabled={!!busy || monitoring || orders.some(o => o.status === 'armed' || o.status === 'sending')} onClick={() => void toggleRemoved()}>{l.archived ? 'Show in list again' : 'Remove from list'}</button></div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Take-profit ladder: where the market cap is now, and where each step sells
+// ---------------------------------------------------------------------------
+
+const usdCompact = (n: number) => '$' + new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: n < 1000 ? 0 : 1 }).format(n);
+const usdFull = (n: number) => '$' + Math.round(n).toLocaleString('en-US');
+const stepStatus = (s: string) => (s === 'armed' ? 'Waiting' : s === 'sending' ? 'Selling…' : s === 'filled' ? 'Sold' : s === 'review' ? 'Check transaction' : 'Failed');
+
+function Ladder({ now, steps }: { now: number | null; steps: { id: string; target: number; label: string; status: string }[] }) {
+  const values = [...steps.map((s) => s.target), ...(now ? [now] : [])];
+  if (!values.length) return null;
+  const lo = Math.min(...values) / 1.6;
+  const hi = Math.max(...values) * 1.6;
+  const at = (v: number) => ((Math.log(v) - Math.log(lo)) / (Math.log(hi) - Math.log(lo))) * 100;
+  return (
+    <div className="ladder" aria-label="Market cap now and take-profit targets">
+      <div className="ladder-track">
+        {now !== null && <i className="ladder-reached" style={{ width: `${at(now)}%` }} />}
+      </div>
+      {now !== null && (
+        <div className="ladder-now" style={{ left: `${at(now)}%` }}>
+          <span className="mono">Now {usdCompact(now)}</span>
+          <i />
+        </div>
+      )}
+      {steps.map((s) => (
+        <div key={s.id} className={`ladder-step ladder-${s.status}`} style={{ left: `${at(s.target)}%` }}>
+          <i />
+          <span className="mono">{usdCompact(s.target)}</span>
+          <span>{s.label}</span>
+        </div>
+      ))}
+      {!steps.length && <p className="ladder-empty note">Add a step to place it on the ladder</p>}
     </div>
   );
 }
