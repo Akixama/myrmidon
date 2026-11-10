@@ -15,7 +15,7 @@ export const blockFmt = (b: bigint | string) => BigInt(b).toLocaleString('en-US'
 
 /** The bronze helmet mark used across Myrimdon's profile and site. */
 export function Mark({ size = 28 }: { size?: number }) {
-  return <img src="/myrimdon-mark.png" width={size} height={size} alt="" aria-hidden="true" style={{ display: 'block', objectFit: 'contain' }} />;
+  return <img src="/myrimdon-mark-96.png" width={size} height={size} alt="" aria-hidden="true" style={{ display: 'block', objectFit: 'contain' }} />;
 }
 
 export function Logo() {

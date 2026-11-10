@@ -329,14 +329,11 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
     <div className="page">
       <PageHead
         title="New launch"
-        sub={`${pad.name} · Elysium`}
+        sub="Pick a launchpad, then set the token and the buys"
       />
       <section className="card launch-destination">
         <div className="launch-destination-head">
-          <div>
-            <div className="secondary" style={{ fontSize: 13 }}>Launch on</div>
-            <h2>{pad.name}</h2>
-          </div>
+          <h2>Launch on</h2>
         </div>
         <div className="launchpad-options" role="radiogroup" aria-label="Launchpad">
           {Object.values(LAUNCHPADS).map((option) => (
@@ -468,7 +465,6 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
                   <em>HYPE</em>
                 </span>
               </label>
-              <div className="field"><span>Bundle wallet buys</span><small>Set each amount below</small></div>
             </div>
             <div className="field">
               <span>

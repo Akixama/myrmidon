@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: myrmidon-bot
+    name: myrimdon-bot
     runtime: node
     plan: free
     region: frankfurt

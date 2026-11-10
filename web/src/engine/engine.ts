@@ -114,11 +114,18 @@ export class Engine {
 
   /** Adds wallets by private key. Returns how many were new. */
   async importKeys(keys: string[]): Promise<number> {
+    // Check every key first, so one bad key can't leave the list half-updated.
+    const parsed = keys.map((raw) => {
+      const key = (raw.startsWith('0x') ? raw : `0x${raw}`).toLowerCase() as Hex;
+      try {
+        return { key, address: privateKeyToAccount(key).address };
+      } catch {
+        throw new Error(`${raw.slice(0, 10)}… isn't a valid private key`);
+      }
+    });
     let added = 0;
     await this.vault.update((v) => {
-      for (const raw of keys) {
-        const key = (raw.startsWith('0x') ? raw : `0x${raw}`).toLowerCase() as Hex;
-        const address = privateKeyToAccount(key).address;
+      for (const { key, address } of parsed) {
         if (v.wallets.some((w) => w.address === address)) continue;
         v.wallets.push({ address, key, label: `Imported ${v.wallets.filter((w) => w.imported).length + 1}`, imported: true, createdAt: Date.now() });
         added++;

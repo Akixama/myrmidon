@@ -466,9 +466,11 @@
   gap: 12px;
 }
 .launch-destination-head h2 {
-  font-size: 19px;
-  line-height: 26px;
-  margin-top: 4px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  color: var(--text-2);
+  margin: 0 0 12px;
 }
 .launch-destination .note {
   margin: 8px 0 0;
@@ -573,14 +575,17 @@
   border-radius: 10px;
   background: var(--deep);
   color: var(--text);
-  font-size: 16px;
+  font-size: 15px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
 .fee-preset:hover:not(:disabled) { border-color: var(--line-strong); }
 .fee-preset[aria-pressed="true"] {
-  background: var(--text);
-  border-color: var(--text);
-  color: var(--deep);
+  background: var(--raised);
+  border-color: rgba(200, 105, 58, 0.6);
+  color: var(--text);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 .fee-custom {
   display: flex;
@@ -1096,5 +1101,20 @@ button.table-row:hover {
   }
   .wallet-row > a {
     display: none;
+  }
+}
+
+/* Phones: launchpads two to a row so the form starts on the first screen */
+@media (max-width: 720px) {
+  .launch-destination {
+    padding: 16px;
+  }
+  .launchpad-options {
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .launchpad-option-detail {
+    font-size: 12px;
+    line-height: 16px;
   }
 }
