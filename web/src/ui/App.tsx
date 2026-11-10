@@ -1,4 +1,4 @@
-import { ArrowDownToLine, ArrowUpRight, Check, Copy, Download, KeyRound, Layers, Link2, LogOut, Plus, RefreshCw, Upload, Wallet } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpRight, Check, Coins, Copy, Download, KeyRound, Layers, Link2, LogOut, Plus, RefreshCw, Upload, Wallet } from 'lucide-react';
 import { LAUNCHPADS, MONTRA_FEE_TIERS, launchpadFor, type LaunchpadId } from '@core/launchpad';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isAddress, parseEther, type Address, type Hex } from 'viem';
@@ -6,9 +6,10 @@ import { addressUrl, client, connectedAddress, fundFromInjected, hasInjectedWall
 import { Engine, MAX_DEV_PCT, MAX_WALLET_PCT, MAX_WALLETS, feeFor, type Draft, type LaunchState, type Preview } from '../engine/engine';
 import { currentMarketCapUsd } from '../engine/marketCap';
 import { Vault, unlockMessage, type StoredLaunch, type TakeProfitOrder } from '../engine/vault';
-import { CopyText, Logo, RankList, blockFmt, hype, short } from './parts';
+import { CopyText, Logo, RankList, blockFmt, hype, pctText, short } from './parts';
+import { TokenList, TokenPage } from './Tokens';
 
-type Page = { name: 'new' } | { name: 'launches' } | { name: 'launch'; id: string } | { name: 'wallet' };
+type Page = { name: 'new' } | { name: 'tokens' } | { name: 'token'; address: Address } | { name: 'launches' } | { name: 'launch'; id: string } | { name: 'wallet' };
 
 const errText = (e: unknown) => {
   const x = e as { shortMessage?: string; message?: string };
@@ -25,6 +26,9 @@ function payFromWallet(p: Preview): bigint {
   const shortfall = p.devNeeded > p.balance ? p.devNeeded - p.balance : 0n;
   return shortfall > 0n ? shortfall + shortfall / 100n + parseEther('0.0005') : 0n;
 }
+
+/** Where a coin was launched: its launchpad, or for a bought coin the name Agora gives it. */
+const padName = (l: StoredLaunch) => (l.launchpad ? launchpadFor(l.launchpad).name : l.venue ?? 'Montra');
 
 function download(blob: Blob, name: string) {
   const a = document.createElement('a');
@@ -259,10 +263,11 @@ function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
   const count = engine.launches().filter(l => !l.archived).length;
   const nav: { key: Page['name']; label: string; icon: ReactNode; meta?: string }[] = [
     { key: 'new', label: 'New launch', icon: <Plus size={16} strokeWidth={1.5} /> },
+    { key: 'tokens', label: 'Tokens', icon: <Coins size={16} strokeWidth={1.5} /> },
     { key: 'launches', label: 'Launches', icon: <Layers size={16} strokeWidth={1.5} />, meta: count ? String(count) : undefined },
     { key: 'wallet', label: 'Wallet', icon: <Wallet size={16} strokeWidth={1.5} /> },
   ];
-  const active = page.name === 'launch' ? 'launches' : page.name;
+  const active = page.name === 'launch' ? 'launches' : page.name === 'token' ? 'tokens' : page.name;
 
   return (
     <div className="shell">
@@ -304,6 +309,8 @@ function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
           <button className="btn btn-secondary" onClick={onLock}>Disconnect</button>
         </div>
         {page.name === 'new' && <NewLaunch engine={engine} balance={balance} mainBalance={mainBalance} onLaunched={(id) => (refresh(), setPage({ name: 'launch', id }))} goWallet={() => setPage({ name: 'wallet' })} />}
+        {page.name === 'tokens' && <TokenList open={(address) => setPage({ name: 'token', address })} />}
+        {page.name === 'token' && <TokenPage key={page.address} engine={engine} address={page.address} back={() => setPage({ name: 'tokens' })} onBought={(id) => (refresh(), setPage({ name: 'launch', id }))} />}
         {page.name === 'launches' && <Launches engine={engine} open={(id) => setPage({ name: 'launch', id })} newLaunch={() => setPage({ name: 'new' })} />}
         {page.name === 'launch' && <LaunchDetail engine={engine} id={page.id} onChange={refresh} back={() => setPage({ name: 'launches' })} />}
         {page.name === 'wallet' && <WalletPage engine={engine} balance={balance} onChange={refresh} />}
@@ -771,7 +778,7 @@ function Launches({ engine, open, newLaunch }: { engine: Engine; open: (id: stri
               <span>
                 <b style={{ fontWeight: 500 }}>${l.symbol}</b> <span className="secondary">{l.name}</span>
               </span>
-              <span className="secondary">{launchpadFor(l.launchpad ?? 'montra').name}</span>
+              <span className="secondary">{padName(l)}{l.bought ? ' · bought' : ''}</span>
               <span className="mono">{l.wallets.length + 1}</span>
               <span className={`status status-${l.status}`}>{l.status === 'live' ? 'Live' : l.status === 'pending' ? 'Pending' : 'Failed'}</span>
               <span className="stamp">{l.block ? `blk ${blockFmt(l.block)}` : ''}</span>
@@ -921,7 +928,8 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
   // wallets in picker order: dev (index -1) then bundle wallets (index 0..N-1)
   const pickerWallets = [
     { label: 'Dev wallet', address: l.dev ?? '', idx: -1 },
-    ...l.wallets.map((w, i) => ({ label: `Wallet ${i + 1}`, address: w.address, idx: i })),
+    // A bought coin's wallets keep the names from the Wallet page; a launch numbers them in launch order.
+    ...l.wallets.map((w, i) => ({ label: (l.bought && engine.wallets().find((s) => s.address === w.address)?.label) || `Wallet ${i + 1}`, address: w.address, idx: i })),
   ];
 
   const act = async (name: string, fn: () => Promise<{ text: string; hash?: Hex }>) => {
@@ -967,7 +975,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
         sub={
           <span style={{ display: 'inline-flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
             {l.name}
-            <span>{launchpadFor(l.launchpad ?? 'montra').name}</span>
+            <span>{padName(l)}{l.bought ? ' · bought here' : ''}</span>
             <span className={`status status-${l.status}`}>{l.status === 'live' ? 'Live' : l.status === 'pending' ? 'Pending' : 'Failed'}</span>
             {l.token && <CopyText text={l.token} />}
           </span>
@@ -975,7 +983,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
         right={
           l.txHash && (
             <a className="btn btn-secondary" href={txUrl(l.txHash)} target="_blank" rel="noreferrer">
-              Launch transaction <ArrowUpRight size={14} strokeWidth={1.5} />
+              {l.bought ? 'Buy transaction' : 'Launch transaction'} <ArrowUpRight size={14} strokeWidth={1.5} />
             </a>
           )
         }
@@ -989,7 +997,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
             <div className="holdings-head">
               <div>
                 <div className="secondary" style={{ fontSize: 13 }}>You hold</div>
-                <div className="mono clay" style={{ fontSize: 32, lineHeight: '36px' }}>{st ? `${st.totalPct.toFixed(2)}%` : '…'}</div>
+                <div className="mono clay" style={{ fontSize: 32, lineHeight: '36px' }}>{st ? pctText(st.totalPct) : '…'}</div>
               </div>
               <div style={{ textAlign: 'right' }}>
                 <div className="secondary" style={{ fontSize: 13 }}>Selling all now</div>

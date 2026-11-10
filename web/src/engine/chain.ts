@@ -30,6 +30,8 @@ const one = (url: string) => http(url, { timeout: 15_000, retryCount: rpcs.lengt
 const transport = rpcs.length > 1 ? fallback(rpcs.map(one), { retryCount: 1 }) : one(rpcs[0]!);
 
 export const client = createPublicClient({ chain: elysium, transport });
+/** Old event logs (pool records): read from Elysium's own RPC, which serves the whole history in one request. */
+export const logsClient = createPublicClient({ chain: elysium, transport: fallback([http('https://rpc.elysium.kinetiq.xyz', { timeout: 20_000 }), transport]) });
 export const walletFor = (account: PrivateKeyAccount) => createWalletClient({ account, chain: elysium, transport });
 
 export const txUrl = (h: Hex) => `${EXPLORER}/tx/${h}`;

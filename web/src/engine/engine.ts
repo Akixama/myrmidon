@@ -11,6 +11,8 @@ import {
   parseAbiItem,
   parseAbiParameters,
   parseEther,
+  encodeAbiParameters,
+  numberToHex,
   zeroAddress,
   type Address,
   type Hex,
@@ -18,9 +20,9 @@ import {
 } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { launchGas } from '@core/deploy';
-import { deadlineIn, decodeExecute, encodeExecute, encodeKitLaunch, encodeSellAll, encodeSweepFor, encodeWalletBuy, kitAbi, kitCode, signController, type LaunchPlan, type SellLeg } from '@core/kit';
+import { deadlineIn, decodeExecute, encodeExecute, encodeKitLaunch, encodeSellAll, encodeSweepFor, encodeWalletBuy, kitAbi, kitCode, signController, type LaunchPlan, type Pool, type SellLeg } from '@core/kit';
 import { encodeElysPumpLaunch, encodeKleosLaunch, encodePerpMeLaunch, encodePangeaLaunch, encodeLaunch, kleosTermsAbi, KLEOS_LAUNCHPAD, PANGEA_LAUNCHPAD, pangeaAbi, pangeaMetadataUri, minePangeaSalt, launchpadFor, newSalt, type LaunchpadId, type TokenInfo } from '@core/launchpad';
-import { bundleAuthorizations, client, elysium, ensureKitDeployed, sendAsKit, walletFor, type FeeOverride } from './chain';
+import { bundleAuthorizations, client, elysium, logsClient, ensureKitDeployed, sendAsKit, walletFor, type FeeOverride } from './chain';
 import type { SavedWallet, StoredLaunch, Vault } from './vault';
 
 const erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'function totalSupply() view returns (uint256)']);
@@ -87,6 +89,8 @@ export interface LaunchState {
 export const pctOf = (x: bigint, supply: bigint) => (supply === 0n ? 0 : Number((x * 1_000_000n) / supply) / 10_000);
 const num = (h: Hex) => decodeAbiParameters(parseAbiParameters('uint256'), h)[0] as bigint;
 const minus = (x: bigint, bps: number) => (x * BigInt(10_000 - bps)) / 10_000n;
+/** The pool a coin trades through: the one it was bought in, else its launchpad's. */
+export const poolOf = (l: StoredLaunch): Pool => l.pool ?? launchpadFor(l.launchpad ?? 'montra').pool;
 export const feeFor = (spend: bigint) => (FEE_WALLET ? (spend * FEE_BPS) / 10_000n : 0n);
 
 // Gas for one separate wallet buy, and the fee cap it is signed with. The launch and the
@@ -505,7 +509,8 @@ export class Engine {
       client.readContract({ address: token, abi: erc20, functionName: 'totalSupply' }),
       ...addrs.map((a) => client.readContract({ address: token, abi: erc20, functionName: 'balanceOf', args: [a] })),
     ]);
-    const holdings = addrs.map((address, i) => ({ address, label: i === 0 ? 'Dev wallet' : `Wallet ${i}`, tokens: bals[i]!, pct: pctOf(bals[i]!, supply) }));
+    const saved = new Map(this.vault.data.wallets.map((w) => [w.address.toLowerCase(), w.label]));
+    const holdings = addrs.map((address, i) => ({ address, label: i === 0 ? 'Dev wallet' : l.bought ? saved.get(address.toLowerCase()) ?? `Wallet ${i}` : `Wallet ${i}`, tokens: bals[i]!, pct: pctOf(bals[i]!, supply) }));
     let sellAllQuote: bigint | null = null;
     try {
       sellAllQuote = await this.quoteSell(l, 100);
@@ -529,7 +534,7 @@ export class Engine {
     const dev = l.dev!;
     const legs = await this.sellLegs(l, pct, walletIndices);
     if (!legs.length) return 0n;
-    const data = encodeSellAll(l.token!, launchpadFor(l.launchpad ?? 'montra').pool, legs, this.payout, 0n, deadlineIn(600));
+    const data = encodeSellAll(l.token!, poolOf(l), legs, this.payout, 0n, deadlineIn(600));
     return num(await this.simulate(dev, data, l.wallets.map((w) => w.address)));
   }
 
@@ -546,7 +551,7 @@ export class Engine {
       const active = l.wallets.filter((w) => legs.some((x) => x.wallet === w.address)).map((w) => privateKeyToAccount(w.key));
       const auths = await bundleAuthorizations(active);
       const before = await this.balance(this.payout);
-      const hash = await sendAsKit(dev, encodeSellAll(l.token!, launchpadFor(l.launchpad ?? 'montra').pool, legs, this.payout, minus(quote, SLIPPAGE_BPS), deadlineIn(600)), auths);
+      const hash = await sendAsKit(dev, encodeSellAll(l.token!, poolOf(l), legs, this.payout, minus(quote, SLIPPAGE_BPS), deadlineIn(600)), auths);
       const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
       if (r.status !== 'success') throw new Error('The sale did not go through. The price moved or the pool changed, and nothing was sold');
       // The dev wallet pays the gas, so the payout wallet receives exactly the sale.
@@ -566,7 +571,7 @@ export class Engine {
       const balance = await client.readContract({ address: l.token, abi: erc20, functionName: 'balanceOf', args: [holder.address] });
       if (balance < amount) throw new Error('This wallet no longer holds enough tokens for the take-profit step');
       const legs: SellLeg[] = [{ wallet: holder.address, amount, minOut: 0n, sig: holder.sig }];
-      const pool = launchpadFor(l.launchpad ?? 'montra').pool;
+      const pool = poolOf(l);
       const quote = num(await this.simulate(dev.address, encodeSellAll(l.token, pool, legs, this.payout, 0n, deadlineIn(600)), walletIndex === -1 ? [] : [holder.address]));
       if (quote <= 0n) throw new Error('No sale quote is available for this wallet');
       const auths = walletIndex === -1 ? [] : await bundleAuthorizations([privateKeyToAccount(l.wallets[walletIndex]!.key)]);
@@ -617,6 +622,134 @@ export class Engine {
 
   // ---- helpers ----
 
+  // ---- buying a coin that is already trading ----
+
+  /**
+   * Prices buying `token` with each chosen wallet in one transaction from the active dev wallet.
+   * Every wallet receives its own tokens; the dev wallet pays all of it. Charts show one buy.
+   */
+  async previewBuy(info: BuyInfo, picks: { address: Address; amount: bigint }[]): Promise<BuyPreview> {
+    if (!picks.length) throw new Error('Choose at least one wallet');
+    if (picks.length > MAX_BUY_WALLETS) throw new Error(`Buy with ${MAX_BUY_WALLETS} wallets at most`);
+    if (new Set(picks.map((p) => p.address.toLowerCase())).size !== picks.length) throw new Error('Each wallet can only be picked once');
+    if (picks.some((p) => p.amount <= 0n)) throw new Error('Enter an amount for every wallet');
+    const saved = new Set(this.vault.data.wallets.map((w) => w.address.toLowerCase()));
+    if (picks.some((p) => !saved.has(p.address.toLowerCase()))) throw new Error('Buy only with wallets saved here');
+    const token = getAddress(info.token);
+    const dev = this.dev.address;
+    const pools = await hypePoolsFor(token);
+    if (!pools.length) throw new Error(`$${info.symbol} has no HYPE pool Myrimdon can buy through. Buy it on ${info.venue} instead`);
+    const spend = picks.reduce((a, p) => a + p.amount, 0n);
+    const fee = feeFor(spend);
+    const before = await Promise.all(picks.map((p) => client.readContract({ address: token, abi: erc20, functionName: 'balanceOf', args: [p.address] })));
+    // Price the whole plan on every HYPE pool and keep the one that gives the most tokens.
+    const tried = await mapLimit(pools, 4, async (pool) => {
+      try {
+        const rets = decodeExecute(await this.simulate(dev, encodeExecute(buyCalls(token, pool, picks, picks.map(() => 0n), fee, true))));
+        const outs = picks.map((_, i) => num(rets[rets.length - picks.length + i]!) - before[i]!);
+        return { pool, outs, total: outs.reduce((a, b) => a + b, 0n) };
+      } catch {
+        return null;
+      }
+    });
+    const ranked = tried.filter((t): t is NonNullable<typeof t> => !!t && t.total > 0n).sort((a, b) => (b.total > a.total ? 1 : b.total < a.total ? -1 : 0));
+    // Best price first, keep the first pool whose real transaction would go through: some hooks
+    // allow a priced call but refuse the actual buy.
+    let best: (typeof ranked)[number] | undefined;
+    let minOuts: bigint[] = [];
+    let est: bigint | null = null;
+    for (const r of ranked) {
+      const floors = r.outs.map((o) => minus(o, SLIPPAGE_BPS));
+      const data = encodeExecute(buyCalls(token, r.pool, picks, floors, fee, false));
+      est = await client.estimateGas({ account: dev, to: dev, data, stateOverride: [{ address: dev, code: kitCode, balance: BIG }] }).catch(() => null);
+      // A node that can't estimate with the kit code in place: check the exact call instead, with room to spare.
+      if (!est) est = await this.simulate(dev, data).then(() => 900_000n + 300_000n * BigInt(picks.length), () => null);
+      if (est) {
+        best = r;
+        minOuts = floors;
+        break;
+      }
+    }
+    if (!best || !est) throw new Error(`No pool would sell $${info.symbol} for HYPE right now. Nothing was bought`);
+    const [balance, fees, supply] = await Promise.all([
+      this.balance(dev),
+      client.estimateFeesPerGas(),
+      client.readContract({ address: token, abi: erc20, functionName: 'totalSupply' }),
+    ]);
+    const gasUnits = (est * 13n) / 10n + 50_000n;
+    const maxFee = fees.maxFeePerGas ?? 0n;
+    const gasCost = gasUnits * maxFee;
+    const devNeeded = spend + fee + gasCost;
+    const labels = new Map(this.vault.data.wallets.map((w) => [w.address.toLowerCase(), w.address.toLowerCase() === dev.toLowerCase() ? 'Dev wallet' : w.label]));
+    return {
+      info: { ...info, token },
+      pool: best.pool,
+      wallets: picks.map((p, i) => ({ address: p.address, label: labels.get(p.address.toLowerCase()) ?? short(p.address), amount: p.amount, out: best.outs[i]!, minOut: minOuts[i]!, pct: pctOf(best.outs[i]!, supply) })),
+      spend,
+      fee,
+      gasUnits,
+      gasCost,
+      devNeeded,
+      balance,
+      enough: balance >= devNeeded,
+      dev,
+    };
+  }
+
+  /** Sends a priced buy. The coin then shows with your launches, ready to sell or take profit. */
+  async buy(p: BuyPreview, onSent?: (hash: Hex) => void): Promise<StoredLaunch> {
+    return this.exclusive(async () => {
+      const dev = this.dev;
+      if (dev.address !== p.dev) throw new Error('The dev wallet changed since this preview. Preview again');
+      await ensureKitDeployed(dev);
+      const keys = new Map(this.vault.data.wallets.map((w) => [w.address.toLowerCase(), w.key]));
+      const others = p.wallets.filter((w) => w.address.toLowerCase() !== dev.address.toLowerCase());
+      const signed = await Promise.all(others.map(async (w) => {
+        const key = keys.get(w.address.toLowerCase());
+        if (!key) throw new Error(`${w.label} is no longer saved here`);
+        const account = privateKeyToAccount(key);
+        return { address: account.address, key, sig: await signController(account, dev.address, elysium.id) };
+      }));
+      const calls = buyCalls(p.info.token, p.pool, p.wallets, p.wallets.map((w) => w.minOut), p.fee, false);
+      const hash = await sendAsKit(dev, encodeExecute(calls), [], { gas: p.gasUnits });
+      onSent?.(hash);
+      const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
+      if (r.status !== 'success') throw new Error('The buy did not go through. The price moved more than 5%, and nothing was bought');
+      const devAmount = p.wallets.find((w) => w.address.toLowerCase() === dev.address.toLowerCase())?.amount ?? 0n;
+      const existing = this.vault.data.launches.find((l) => l.bought && l.token && getAddress(l.token) === p.info.token && l.dev === dev.address && !l.archived);
+      if (existing) {
+        await this.vault.update(() => {
+          for (const w of signed) if (!existing.wallets.some((x) => x.address === w.address)) existing.wallets.push(w);
+          existing.pool = p.pool;
+        });
+        return existing;
+      }
+      const ours = (['montra', 'elyspump', 'kleos', 'perpme', 'pangea'] as const).find((id) => id === p.info.launchpad);
+      const record: StoredLaunch = {
+        id: crypto.randomUUID(),
+        name: p.info.name,
+        symbol: p.info.symbol,
+        image: p.info.image,
+        launchpad: ours,
+        venue: p.info.venue,
+        token: p.info.token,
+        txHash: hash,
+        block: r.blockNumber.toString(),
+        status: 'live',
+        devBuy: devAmount.toString(),
+        eachBuy: (others[0]?.amount ?? 0n).toString(),
+        buyMode: 'bundle',
+        createdAt: Date.now(),
+        wallets: signed,
+        dev: dev.address,
+        bought: true,
+        pool: p.pool,
+      };
+      await this.vault.update((v) => v.launches.push(record));
+      return record;
+    });
+  }
+
   /**
    * Builds sell legs for the given wallets.
    * @param walletIndices - optional filter: -1 = dev, 0..N-1 = bundle wallets. Omit for all.
@@ -662,6 +795,103 @@ export class Engine {
       this.busy = false;
     }
   }
+}
+
+// ---- buying live coins ----
+
+/** Looks up a coin's HYPE pools ahead of a preview, so pricing is quicker. */
+export const warmPools = (token: Address) => hypePoolsFor(getAddress(token)).then(() => undefined, () => undefined);
+
+/** At most 10 wallets in one buy: the dev wallet and nine others, as at launch. */
+export const MAX_BUY_WALLETS = MAX_WALLETS + 1;
+
+export interface BuyInfo {
+  token: Address;
+  name: string;
+  symbol: string;
+  image: string;
+  launchpad: string;
+  venue: string;
+  poolIds: Hex[];
+}
+
+export interface BuyPreview {
+  info: BuyInfo;
+  pool: Pool;
+  wallets: { address: Address; label: string; amount: bigint; out: bigint; minOut: bigint; pct: number }[];
+  spend: bigint;
+  fee: bigint;
+  gasUnits: bigint;
+  gasCost: bigint;
+  devNeeded: bigint;
+  balance: bigint;
+  enough: boolean;
+  dev: Address;
+}
+
+const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+const balanceOfAbi = parseAbi(['function balanceOf(address) view returns (uint256)']);
+
+/** One buy per wallet through the Universal Router, then the kit fee. With `measure`, each wallet's balance is read after. */
+function buyCalls(token: Address, pool: Pool, picks: { address: Address; amount: bigint }[], minOuts: bigint[], fee: bigint, measure: boolean) {
+  const deadline = deadlineIn(300);
+  const calls: { target: Address; value: bigint; data: Hex }[] = picks.map((p, i) => ({
+    target: pool.router,
+    value: p.amount,
+    data: encodeWalletBuy(token, pool, p.amount, minOuts[i] ?? 0n, p.address, deadline),
+  }));
+  if (fee > 0n && FEE_WALLET) calls.push({ target: FEE_WALLET, value: fee, data: '0x' });
+  if (measure) for (const p of picks) calls.push({ target: token, value: 0n, data: encodeFunctionData({ abi: balanceOfAbi, functionName: 'balanceOf', args: [p.address] }) });
+  return calls;
+}
+
+/** Runs `fn` over `xs`, at most `n` at a time, keeping the order. */
+async function mapLimit<T, R>(xs: T[], n: number, fn: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(xs.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(n, xs.length) }, async () => {
+    while (next < xs.length) {
+      const i = next++;
+      out[i] = await fn(xs[i]!);
+    }
+  }));
+  return out;
+}
+
+const poolCache = new Map<string, { pool: Pool; id: Hex }[]>();
+const extsloadAbi = parseAbi(['function extsload(bytes32[] slots) view returns (bytes32[])']);
+/** Uniswap v4 PoolManager keeps each pool's state at keccak256(id, 6); in-range liquidity is 3 slots on. */
+const POOLS_SLOT = 6n;
+
+/**
+ * The native-HYPE v4 pools for a coin, deepest first (at most `keep`): every pool the pool manager
+ * initialised for the HYPE / coin pair, ranked by in-range liquidity.
+ */
+async function hypePoolsFor(token: Address, keep = 3): Promise<Pool[]> {
+  const pad = launchpadFor('montra');
+  const key = token.toLowerCase();
+  let pools = poolCache.get(key);
+  if (!pools) {
+    const logs = await logsClient.getLogs({ address: pad.poolManager, event: initializeEvent, args: { currency0: zeroAddress, currency1: token }, fromBlock: 0n, toBlock: 'latest' });
+    pools = logs
+      .filter((l) => l.args.id && l.args.hooks !== undefined && l.args.fee !== undefined && l.args.tickSpacing !== undefined)
+      .map((l) => ({ id: l.args.id!, pool: { router: pad.pool.router, fee: Number(l.args.fee), tickSpacing: Number(l.args.tickSpacing), hooks: l.args.hooks! } }));
+    poolCache.set(key, pools);
+  }
+  // One read for every pool's liquidity.
+  let words: Hex[] = [];
+  try {
+    const slots = pools.map((p) => numberToHex(BigInt(keccak256(encodeAbiParameters(parseAbiParameters('bytes32, uint256'), [p.id, POOLS_SLOT]))) + 3n, { size: 32 }));
+    words = slots.length ? ((await client.readContract({ address: pad.poolManager, abi: extsloadAbi, functionName: 'extsload', args: [slots] })) as Hex[]) : [];
+  } catch {
+    /* rank them as equal */
+  }
+  const ranked = pools.map((p, i) => ({ pool: p.pool, liquidity: words[i] ? BigInt(words[i]!) & ((1n << 128n) - 1n) : 0n }));
+  // Pools whose liquidity lives in a hook read as zero here, so they still fill any spare places.
+  return ranked
+    .sort((a, b) => (b.liquidity > a.liquidity ? 1 : b.liquidity < a.liquidity ? -1 : 0))
+    .slice(0, keep)
+    .map((r) => r.pool);
 }
 
 function tokenFromLogs(logs: { address: Address; topics: [Hex, ...Hex[]] | []; data: Hex }[], hook: Address): Address | null {

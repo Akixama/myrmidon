@@ -3,6 +3,7 @@
 import { hexToBytes, type Address, type Hex } from 'viem';
 import { privateKeyToAddress } from 'viem/accounts';
 import type { LaunchpadId } from '@core/launchpad';
+import type { Pool } from '@core/kit';
 
 const addr = (key: Hex) => privateKeyToAddress(key);
 
@@ -50,6 +51,9 @@ export interface StoredLaunch {
   createdAt: number;
   wallets: BundleWallet[];
   dev?: Address; // the dev wallet that launched it (older launches: the first wallet)
+  bought?: boolean; // a coin bought on the Tokens page, not launched here
+  pool?: Pool; // the HYPE pool it was bought through (launches use their launchpad's pool)
+  venue?: string; // where it was launched, as Agora names it
 }
 
 /** A wallet the user keeps here: made by Myrimdon or imported by private key. */

@@ -2,6 +2,9 @@ import { Check, Copy } from 'lucide-react';
 import { useState } from 'react';
 import { formatEther } from 'viem';
 
+/** A share of supply: two decimals, and "<0.01%" for a small holding rather than 0.00%. */
+export const pctText = (p: number) => (p > 0 && p < 0.01 ? '<0.01%' : `${p.toFixed(2)}%`);
+
 export const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
 export function hype(wei: bigint, digits = 4): string {
@@ -69,7 +72,7 @@ export function RankList({ rows, block, scale }: { rows: RankRow[]; block?: stri
           <span className="rank-bar">
             <i style={{ width: `${Math.max(2, (r.pct / max) * 100)}%`, background: i === 0 ? 'var(--clay)' : undefined }} />
           </span>
-          <span className="mono num rank-pct">{r.pct.toFixed(2)}%</span>
+          <span className="mono num rank-pct">{pctText(r.pct)}</span>
           {r.detail !== undefined && <span className="mono muted rank-detail">{r.detail}</span>}
           {block && <span className="stamp rank-stamp">blk {block}</span>}
         </div>

@@ -4,3 +4,4 @@ dist
 *.db
 cache
 artifacts
+.env.fork

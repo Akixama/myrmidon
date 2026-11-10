@@ -16,8 +16,19 @@ function Router() {
   return <Landing />;
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <Router />
-  </StrictMode>,
-);
+const start = () =>
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <Router />
+    </StrictMode>,
+  );
+
+// Local fork testing only: a stand-in browser wallet (see devWallet.ts). Never in a production build.
+if (import.meta.env.DEV && import.meta.env.VITE_TEST_KEY) {
+  void import('./devWallet').then((m) => {
+    m.installDevWallet(import.meta.env.VITE_TEST_KEY as `0x${string}`);
+    start();
+  });
+} else {
+  start();
+}
