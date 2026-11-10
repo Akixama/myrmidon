@@ -835,6 +835,11 @@ button.table-row:hover {
 .sell-wallet-row .btn { flex: none; padding: 6px 8px; font-size: 12px; }
 .wallet-buy-row { font-size: 13px; }
 .wallet-buy-row .input-suffix { width: min(180px, 50%); }
+.bundle-hype-list { display: grid; gap: 5px; margin-top: 16px; font-size: 13px; color: var(--text-2); }
+.bundle-hype-list > span { display: flex; justify-content: space-between; gap: 12px; }
+.bundle-hype-list > span:last-child { border-top: 1px solid var(--line); padding-top: 7px; color: var(--text); }
+.remove-launch { margin-top: 24px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.remove-launch .note { margin: 0; }
 .take-profit { margin-top: 24px; padding: 24px; display: grid; gap: 18px; }
 .take-profit h2, .take-profit .note { margin: 0; }
 .take-profit-head, .take-profit-status, .take-profit-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; }

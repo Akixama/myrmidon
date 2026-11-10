@@ -142,7 +142,7 @@ function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
     return () => clearInterval(t);
   }, [refresh]);
 
-  const count = engine.launches().length;
+  const count = engine.launches().filter(l => !l.archived).length;
   const nav: { key: Page['name']; label: string; icon: ReactNode; meta?: string }[] = [
     { key: 'new', label: 'New launch', icon: <Plus size={16} strokeWidth={1.5} /> },
     { key: 'launches', label: 'Launches', icon: <Layers size={16} strokeWidth={1.5} />, meta: count ? String(count) : undefined },
@@ -625,13 +625,16 @@ function PreviewBody({ p, dev }: { p: Preview; dev: Address }) {
 // ---------------------------------------------------------------------------
 
 function Launches({ engine, open, newLaunch }: { engine: Engine; open: (id: string) => void; newLaunch: () => void }) {
-  const ls = engine.launches();
+  const [showRemoved, setShowRemoved] = useState(false);
+  const removed = engine.launches().filter(l => l.archived).length;
+  const ls = engine.launches().filter(l => !!l.archived === showRemoved);
   return (
     <div className="page">
-      <PageHead title="Launches" sub={ls.length ? `${ls.length} in this browser` : undefined} right={<button className="btn btn-primary" onClick={newLaunch}><Plus size={16} strokeWidth={1.5} /> New launch</button>} />
+      <PageHead title={showRemoved ? 'Removed launches' : 'Launches'} sub={showRemoved ? `${removed} kept for wallet recovery` : `${ls.length} in this browser`} right={<button className="btn btn-primary" onClick={newLaunch}><Plus size={16} strokeWidth={1.5} /> New launch</button>} />
+      {removed > 0 && <button className="btn btn-ghost" style={{ marginBottom: 16 }} onClick={() => setShowRemoved(v => !v)}>{showRemoved ? 'Back to launches' : `Show removed (${removed})`}</button>}
       {ls.length === 0 ? (
         <div className="card empty">
-          <p className="note">No launches yet. Your launches and their wallets show up here.</p>
+          <p className="note">{showRemoved ? 'No removed launches.' : 'No launches here. Your launches and their wallets show up here.'}</p>
         </div>
       ) : (
         <div className="card table">
@@ -662,6 +665,7 @@ function Launches({ engine, open, newLaunch }: { engine: Engine; open: (id: stri
 function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: string; onChange: () => void; back: () => void }) {
   const l = engine.launch(id) as StoredLaunch;
   const [st, setSt] = useState<LaunchState | null>(null);
+  const [bundleHype, setBundleHype] = useState<bigint[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string; hash?: Hex } | null>(null);
   const [showKeys, setShowKeys] = useState(false);
@@ -680,7 +684,10 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
   const alive = useRef(true);
 
   const load = useCallback(() => {
-    if (l?.token) engine.state(l).then((s) => alive.current && setSt(s), () => {});
+    if (l?.token) {
+      engine.state(l).then((s) => alive.current && setSt(s), () => {});
+      Promise.all(l.wallets.map(w => engine.balance(w.address))).then(b => alive.current && setBundleHype(b), () => {});
+    }
   }, [engine, l]);
   useEffect(() => {
     alive.current = true;
@@ -817,6 +824,13 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
     });
   };
 
+  const toggleRemoved = async () => {
+    if (monitoring || orders.some(o => o.status === 'armed' || o.status === 'sending')) return;
+    await engine.vault.update(d => { const record = d.launches.find(x => x.id === id); if (record) record.archived = !record.archived; });
+    onChange();
+    back();
+  };
+
   return (
     <div className="page">
       <button className="btn btn-ghost" style={{ marginBottom: 8, marginLeft: -8 }} onClick={back}>
@@ -865,7 +879,8 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
             <p className="note" style={{ margin: '16px 0 0' }}>
               {l.buyMode === 'separate' ? 'Each wallet attempts its own buy after the dev launch. The balances above show what each wallet actually holds.' : 'The dev wallet sends the bundled buys. Each wallet above holds its own tokens; trade charts may show dev as the buyer.'}
             </p>
-            {!!l.separateBuyFailed?.length && <div className="error">Separate buys failed for wallet{l.separateBuyFailed.length > 1 ? 's' : ''} {l.separateBuyFailed.join(', ')}. Their HYPE remains in those wallets. You can export their keys on the Wallet page.</div>}
+            {!!l.separateBuyFailed?.length && <div className="error">Separate buys failed for wallet{l.separateBuyFailed.length > 1 ? 's' : ''} {l.separateBuyFailed.join(', ')}. Their HYPE remains in those wallets. Use “Collect tokens & HYPE” to return it to dev.</div>}
+            {bundleHype.some(b => b > 0n) && <div className="bundle-hype-list"><strong>HYPE in bundle wallets</strong>{bundleHype.map((b, i) => b > 0n && <span key={i}>Wallet {i + 1}: <span className="mono">{hype(b)} HYPE</span></span>)}<span>Total: <span className="mono">{hype(bundleHype.reduce((a, b) => a + b, 0n))} HYPE</span></span></div>}
           </section>
 
           <section className="card actions">
@@ -888,8 +903,8 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
             </div>
             {sellPct !== null && <button className="btn btn-danger" disabled={!!busy || monitoring || !sellSelected.some(Boolean)} onClick={() => void confirmSell()}>{busy?.startsWith('sell') ? 'Selling…' : `Confirm: sell ${sellPct}% of selected`}</button>}
             <hr className="hairline" />
-            <button className="btn btn-secondary" disabled={!!busy || monitoring} onClick={() => void act('collect', async () => ({ text: "Moved every bundle wallet's tokens to your dev wallet", hash: await engine.collect(l) }))}>
-              <ArrowDownToLine size={16} strokeWidth={1.5} /> {busy === 'collect' ? 'Collecting…' : 'Collect to dev wallet'}
+            <button className="btn btn-secondary" disabled={!!busy || monitoring} onClick={() => void act('collect', async () => ({ text: "Moved bundle wallets' tokens and HYPE to your dev wallet", hash: await engine.collect(l) }))}>
+              <ArrowDownToLine size={16} strokeWidth={1.5} /> {busy === 'collect' ? 'Collecting…' : 'Collect tokens & HYPE'}
             </button>
             <button className="btn btn-ghost" style={{ justifyContent: 'flex-start' }} onClick={() => setShowKeys((v) => !v)}>
               <KeyRound size={16} strokeWidth={1.5} /> {showKeys ? 'Hide wallet keys' : 'Show wallet keys'}
@@ -966,6 +981,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
           ))}
         </section>
       )}
+      <div className="remove-launch"><button className="btn btn-ghost" disabled={!!busy || monitoring || orders.some(o => o.status === 'armed' || o.status === 'sending')} onClick={() => void toggleRemoved()}>{l.archived ? 'Restore launch to list' : 'Remove launch from list'}</button><span className="note">{l.archived ? 'This launch and its wallets are saved in this browser.' : 'Your wallet keys and launch history stay saved. Removing a launch does not change its token or move funds.'}</span></div>
     </div>
   );
 }

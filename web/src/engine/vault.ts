@@ -39,6 +39,7 @@ export interface StoredLaunch {
   txHash?: Hex;
   block?: string;
   status: LaunchStatus;
+  archived?: boolean;
   devBuy: string;
   eachBuy: string;
   buyMode?: 'bundle' | 'separate';
