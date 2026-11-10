@@ -723,32 +723,18 @@ function PreviewBody({ p, dev }: { p: Preview; dev: Address }) {
         </div>
       </div>
       <RankList rows={rows} block={d.buyMode === 'separate' ? undefined : blockFmt(p.block)} />
+      <p className="preview-meta">
+        {launchpadFor(d.launchpad).name} · {d.buyMode === 'separate' ? 'Separate wallet buys' : 'Same transaction'} · {d.launchpad === 'montra' ? `${MONTRA_FEE_TIERS.find((tier) => tier.category === d.montraCategory)?.pct ?? 1}% trading fee` : d.launchpad === 'perpme' ? '1% pool fee' : d.launchpad === 'pangea' ? '1% hook fee' : `${d.buyFeeBps / 100}% buy, ${d.sellFeeBps / 100}% sell tax`}
+      </p>
       <dl className="costs">
-        <div><dt>Launchpad</dt><dd>{launchpadFor(d.launchpad).name}</dd></div>
-        <div><dt>Wallet buys</dt><dd>{d.buyMode === 'separate' ? 'Separate after launch' : 'Same transaction'}</dd></div>
-        <div><dt>Trading fee</dt><dd>{d.launchpad === 'montra' ? `${MONTRA_FEE_TIERS.find((tier) => tier.category === d.montraCategory)?.pct ?? 1}% buy and sell` : d.launchpad === 'perpme' ? '1% pool fee · no tax' : d.launchpad === 'pangea' ? '1% hook fee' : `${d.buyFeeBps / 100}% buy · ${d.sellFeeBps / 100}% sell`}</dd></div>
-        <div><dt>Dev buy</dt><dd className="mono">{hype(d.devBuy)} HYPE</dd></div>
-        {d.walletBuys?.map((amount, i) => <div key={i}><dt>Wallet {i + 1} buy</dt><dd className="mono">{hype(amount)} HYPE</dd></div>)}
         <div><dt>{d.buyMode === 'separate' ? 'Buys, all wallets' : 'Buys'}</dt><dd className="mono">{hype(p.spend)} HYPE</dd></div>
-        {p.fee > 0n && (<div><dt>Myrimdon fee</dt><dd className="mono">{hype(p.fee)} HYPE</dd></div>)}
-        <div><dt>Gas, at most</dt><dd className="mono">{hype(p.gasCost)} HYPE</dd></div>
-        {d.buyMode === 'separate' && (() => {
-          const topUps = p.walletShort.reduce((a, b) => a + b, 0n);
-          const short = p.walletShort.filter((x) => x > 0n).length;
-          return (
-            <div>
-              <dt>Top-ups for team wallets</dt>
-              <dd className="mono">{topUps === 0n ? 'None needed' : `${hype(topUps)} HYPE · ${short} wallet${short === 1 ? '' : 's'}`}</dd>
-            </div>
-          );
-        })()}
-        <div className="costs-total"><dt>Launch cost</dt><dd className="mono">{hype(p.devNeeded)} HYPE</dd></div>
-        {p.balance > 0n && <div><dt>Already in launch wallet</dt><dd className="mono">{hype(p.balance)} HYPE</dd></div>}
-        <div><dt>Paid from your wallet</dt><dd className="mono">{hype(payFromWallet(p))} HYPE</dd></div>
+        <div><dt>Fee and gas</dt><dd className="mono">{hype(p.fee + p.gasCost)} HYPE</dd></div>
+        <div className="costs-total"><dt>You pay</dt><dd className="mono">{hype(payFromWallet(p))} HYPE</dd></div>
       </dl>
       <p className="note" style={{ marginTop: 12 }}>
-        Simulated at blk {blockFmt(p.block)}. Token address {short(p.token)}. {d.launchpad === 'pangea' ? 'Bundle buys accept at least 95% of the simulated tokens; Pangea sets the dev buy in its launch.' : 'Minimum tokens received: 95% of the simulated amount.'}
-        {d.buyMode === 'separate' ? ' Each wallet pays for its own buy from its own HYPE. The dev wallet only tops up a wallet that is short. Shares are estimates, because separate buys land just after the launch.' : ' All buys execute through your dev wallet, and tokens go to each bundle wallet directly.'}
+        {d.buyMode === 'separate'
+          ? `Each wallet buys with its own HYPE just after the launch${p.walletShort.some((x) => x > 0n) ? ', and you top up the ones that are short' : ''}. Every buy has a 5% price floor`
+          : 'Every buy lands in the launch transaction, with a 5% price floor'}
       </p>
     </>
   );
@@ -1075,11 +1061,16 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
           <Ladder now={marketCap} steps={orders.map(o => ({ id: o.id, target: o.targetMarketCapUsd, label: `${o.percent}% · ${(pickerWallets.find(w => w.idx === o.walletIndex)?.label ?? 'Wallet').replace('Dev wallet', 'Dev')}`, status: o.status }))} />
 
           <div className="take-profit-form">
-            <label className="field"><span>Wallet</span>
-              <select className="input" value={stepWallet} disabled={monitoring} onChange={e => setStepWallet(e.target.value)}>
-                {pickerWallets.map(w => <option key={w.idx} value={w.idx}>{w.label} · {short(w.address)}</option>)}
-              </select>
-            </label>
+            <div className="field"><span>Wallet to sell from</span>
+              <div className="wallet-chips" role="radiogroup" aria-label="Wallet to sell from">
+                {pickerWallets.map(w => (
+                  <button key={w.idx} type="button" role="radio" aria-checked={stepWallet === String(w.idx)} className={`wallet-chip${stepWallet === String(w.idx) ? ' on' : ''}`} disabled={monitoring} onClick={() => setStepWallet(String(w.idx))}>
+                    <span>{w.label}</span>
+                    <span className="mono">{short(w.address)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
             <label className="field"><span>Target market cap</span>
               <span className="input-prefix">
                 <em>$</em>

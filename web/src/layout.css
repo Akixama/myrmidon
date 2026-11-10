@@ -1364,3 +1364,52 @@ button.table-row:hover {
   flex-basis: 100%;
   margin: 0;
 }
+
+/* Preview: one meta line above a short cost list */
+.preview-meta {
+  margin: 20px 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--muted);
+}
+.preview-meta + .costs { margin-top: 8px; }
+
+/* Take profit: wallet chips instead of a dropdown */
+.take-profit-form {
+  grid-template-columns: minmax(160px, 1fr) minmax(240px, 1.4fr) auto;
+}
+.take-profit-form > .field:first-child { grid-column: 1 / -1; }
+.wallet-chips {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
+  gap: 8px;
+}
+.wallet-chip {
+  display: grid;
+  gap: 2px;
+  justify-items: start;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--deep);
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 150ms var(--ease),
+    background-color 150ms var(--ease),
+    color 150ms var(--ease);
+}
+.wallet-chip span:first-child { font-size: 14px; line-height: 20px; }
+.wallet-chip span.mono { font-size: 12px; line-height: 16px; color: var(--muted); }
+.wallet-chip:hover:not(:disabled) { border-color: var(--line-strong); color: var(--text); }
+.wallet-chip.on {
+  background: var(--raised);
+  border-color: rgba(200, 105, 58, 0.6);
+  color: var(--text);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.wallet-chip:disabled { opacity: 0.5; cursor: not-allowed; }
+@media (max-width: 900px) {
+  .take-profit-form { grid-template-columns: 1fr; }
+}
