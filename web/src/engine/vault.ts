@@ -195,6 +195,27 @@ export class Vault {
     return !!read(walletStorageKey(account));
   }
 
+  /** Wallet sets in this browser that aren't this account's: the old password vault and other accounts. */
+  static othersThan(account: Address): { legacy: boolean; accounts: Address[] } {
+    const accounts: Address[] = [];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i) ?? '';
+        if (k.startsWith('myrmidon.vault.v2.') && k !== walletStorageKey(account)) accounts.push(k.slice('myrmidon.vault.v2.'.length) as Address);
+      }
+    } catch {
+      /* storage unavailable */
+    }
+    return { legacy: Vault.legacyExists(), accounts };
+  }
+
+  /** Permanently deletes every wallet set in this browser except this account's. */
+  static deleteOthers(account: Address): void {
+    const { accounts } = Vault.othersThan(account);
+    localStorage.removeItem(LEGACY_KEY);
+    for (const a of accounts) localStorage.removeItem(walletStorageKey(a));
+  }
+
   static backupKind(text: string): BackupKind {
     const s = parse(text);
     return s.v === 2 ? { kind: 'wallet', account: s.account } : { kind: 'password' };

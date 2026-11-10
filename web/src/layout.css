@@ -1329,3 +1329,27 @@ button.table-row:hover {
   .gate-top { margin-bottom: 32px; padding: 0; }
   .app-top { padding: 0 16px; }
 }
+
+/* Start over */
+.start-over {
+  margin-top: 24px;
+  padding: 24px;
+  display: grid;
+  gap: 16px;
+}
+.start-over h2 { margin: 0; }
+.start-over-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.start-over-row .note { margin: 4px 0 0; max-width: 560px; }
+.start-over-confirm { display: grid; gap: 12px; max-width: 420px; }
+.start-over-confirm .note { margin: 0; }
+.start-over-actions { display: flex; gap: 8px; }
+@media (max-width: 720px) {
+  .start-over-row { flex-direction: column; }
+}

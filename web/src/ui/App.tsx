@@ -1161,6 +1161,87 @@ function Ladder({ now, steps }: { now: number | null; steps: { id: string; targe
 }
 
 // ---------------------------------------------------------------------------
+// Start over: delete old password wallets, or clear this account and begin again
+// ---------------------------------------------------------------------------
+
+function StartOver({ engine, onChange }: { engine: Engine; onChange: () => void }) {
+  const others = () => Vault.othersThan(engine.vault.account);
+  const [old, setOld] = useState(others);
+  const oldCount = (old.legacy ? 1 : 0) + old.accounts.length;
+  const [confirm, setConfirm] = useState<null | 'legacy' | 'account'>(null);
+  const [checking, setChecking] = useState(false);
+  const [funded, setFunded] = useState<{ label: string; address: string; balance: bigint }[] | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const extra = engine.allWallets().length - 1 + engine.launches().length;
+
+  const askAccount = async () => {
+    setMsg(null);
+    setChecking(true);
+    try {
+      setFunded(await engine.walletsWithHype());
+      setConfirm('account');
+    } catch (e) {
+      setMsg({ ok: false, text: `Couldn't check balances: ${errText(e)}` });
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <section className="card start-over">
+      <h2>Start over</h2>
+
+      {oldCount > 0 && (
+        <div className="start-over-row">
+          <div>
+            <div>Old wallets in this browser</div>
+            <p className="note">{[old.legacy && 'the wallets from before Connect, locked with your old password', old.accounts.length > 0 && `wallets saved for ${old.accounts.length} other connected account${old.accounts.length === 1 ? '' : 's'}`].filter(Boolean).join(', and ').replace(/^./, (c) => c.toUpperCase())}. Delete them if you won't use them again.</p>
+          </div>
+          {confirm === 'legacy' ? (
+            <div className="start-over-confirm">
+              <p className="note">This permanently deletes those keys from this browser. Anything they still hold is lost unless you have their keys somewhere else.</p>
+              <div className="start-over-actions">
+                <button className="btn btn-danger" onClick={() => { Vault.deleteOthers(engine.vault.account); setOld(others()); setConfirm(null); setMsg({ ok: true, text: 'Old wallets deleted from this browser' }); }}>Delete them</button>
+                <button className="btn btn-ghost" onClick={() => setConfirm(null)}>Cancel</button>
+              </div>
+            </div>
+          ) : (
+            <button className="btn btn-secondary" onClick={() => { setMsg(null); setConfirm('legacy'); }}>Delete old wallets</button>
+          )}
+        </div>
+      )}
+
+      <div className="start-over-row">
+        <div>
+          <div>Clear this account</div>
+          <p className="note">Deletes every wallet, launch and take-profit step saved for {short(engine.vault.account)}, then makes one new empty dev wallet.</p>
+        </div>
+        {confirm === 'account' ? (
+          <div className="start-over-confirm">
+            {funded && funded.length > 0 ? (
+              <div className="error">
+                These wallets still hold HYPE. Withdraw or export their keys first, or it is lost:
+                {funded.map((w) => <div key={w.address} className="mono">{w.label} · {short(w.address)} · {hype(w.balance)} HYPE</div>)}
+              </div>
+            ) : (
+              <p className="note">None of the {engine.allWallets().length} wallets hold HYPE. Tokens are not checked, so export the keys first if any wallet may still hold tokens. This can't be undone.</p>
+            )}
+            <div className="start-over-actions">
+              <button className="btn btn-danger" disabled={!!funded?.length} onClick={() => void engine.startOver().then(() => { setConfirm(null); setMsg({ ok: true, text: 'Cleared. You have a new empty dev wallet' }); onChange(); }, (e) => setMsg({ ok: false, text: errText(e) }))}>Clear and start over</button>
+              <button className="btn btn-ghost" onClick={() => setConfirm(null)}>Cancel</button>
+            </div>
+          </div>
+        ) : (
+          <button className="btn btn-secondary" disabled={checking || extra === 0} onClick={() => void askAccount()}>{checking ? 'Checking balances…' : 'Clear this account'}</button>
+        )}
+      </div>
+
+      {msg && <div className={msg.ok ? 'ok' : 'error'}>{msg.text}</div>}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Wallet
 // ---------------------------------------------------------------------------
 
@@ -1337,6 +1418,7 @@ function WalletPage({ engine, balance, onChange }: { engine: Engine; balance: bi
           {showKey && <CopyText text={engine.vault.data.dev} label="Copy dev key" />}
         </section>
       </div>
+      <StartOver engine={engine} onChange={onChange} />
       {msg && (
         <div className={msg.ok ? 'ok' : 'error'} style={{ marginTop: 16 }}>
           {msg.text}

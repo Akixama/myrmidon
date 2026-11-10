@@ -143,6 +143,39 @@ export class Engine {
     return added;
   }
 
+  /** Every wallet this account keeps: saved wallets plus every launch's bundle wallets. */
+  allWallets(): { label: string; address: Address }[] {
+    const seen = new Set<string>();
+    const out: { label: string; address: Address }[] = [];
+    const add = (label: string, address: Address) => {
+      if (seen.has(address.toLowerCase())) return;
+      seen.add(address.toLowerCase());
+      out.push({ label, address });
+    };
+    for (const w of this.vault.data.wallets) add(w.label, w.address);
+    for (const l of this.vault.data.launches) l.wallets.forEach((w, i) => add(`$${l.symbol} wallet ${i + 1}`, w.address));
+    return out;
+  }
+
+  /** Wallets that still hold HYPE, checked onchain, so nothing with money is wiped by mistake. */
+  async walletsWithHype(): Promise<{ label: string; address: Address; balance: bigint }[]> {
+    const all = this.allWallets();
+    const balances = await Promise.all(all.map((w) => this.balance(w.address)));
+    return all.map((w, i) => ({ ...w, balance: balances[i]! })).filter((w) => w.balance > 0n);
+  }
+
+  /** Deletes every wallet, launch and take-profit step for this account and makes one new empty dev wallet. */
+  async startOver(): Promise<void> {
+    const key = generatePrivateKey();
+    const address = privateKeyToAccount(key).address;
+    await this.vault.update((v) => {
+      v.dev = key;
+      v.wallets = [{ address, key, label: 'Wallet 1', imported: false, createdAt: Date.now() }];
+      v.launches = [];
+      v.takeProfits = [];
+    });
+  }
+
   async newWallet(): Promise<SavedWallet> {
     const key = generatePrivateKey();
     const w: SavedWallet = { address: privateKeyToAccount(key).address, key, label: `Wallet ${this.vault.data.wallets.length + 1}`, imported: false, createdAt: Date.now() };
