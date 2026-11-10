@@ -1,39 +1,62 @@
 # Myrimdon
 
-A website (and later a Telegram bot) for Elysium. Myrimdon launches on Montra or ElysPump v3 and buys from many fresh wallets in the same transaction, so nobody can buy in between. Later it sells from chosen wallets at once, or moves everything back to the dev wallet.
+Live at **https://myrimdon.com**. A website (and later a Telegram bot) for launching tokens on Elysium. You pick one of five launchpads, and your token, the dev buy and up to nine wallet buys go out together. Afterwards you sell from exactly the wallets you choose, or move everything back to the dev wallet.
 
 ## How it works
 
-- Each user gets a **dev wallet**. With EIP-7702 it runs the code in `contracts/KitAccount.sol` for its own transactions, so the dev wallet itself is the creator and gets the dev buy. The launchpad sets the fee split.
-- **Launch** is one transaction: create the token with the dev buy, then one buy per bundle wallet, with tokens sent straight to each wallet, then the kit fee.
-- **Sell 25 / 50 / 100%** and **Collect** are one transaction each. Bundle wallets get pointed at KitAccount inside that transaction using authorizations the bot signs, so they never need HYPE for gas. A bundle wallet only obeys the dev wallet it signed for.
-- Every launch and sell is simulated against live mainnet first. The preview shows the exact % each wallet gets, and the real transaction has slippage floors (`SLIPPAGE_BPS`).
-- KitAccount lives at a fixed CREATE2 address (`0x7073…D3Ef`). The bot deploys it with the first user's launch if it isn't there yet.
+- Each user gets a **dev wallet**. With EIP-7702 it runs the code in `contracts/KitAccount.sol` for its own transactions, so the dev wallet itself is the creator and gets the dev buy. The launchpad sets the creator fee split.
+- **At most 10 wallets per launch**: the dev wallet plus up to 9 others. Buys are capped at 7% of supply for the dev wallet (5% on Kleos) and 3% for each other wallet.
+- **Kit fee**: 2% of all HYPE spent on a launch (`VITE_FEE_BPS=200`), sent to the fee wallet inside the launch transaction.
+- Every launch and sale is simulated against live mainnet first. The preview shows the exact share each wallet gets, and every buy and sale has a 5% price floor.
+- KitAccount lives at a fixed CREATE2 address (`0x7073…D3Ef`). The first launch on a chain deploys it if it isn't there yet.
 
-Launchpads: Montra uses factory `0x38d3…cd15` and hook `0x6b12…f8EC`; ElysPump v3 uses factory/hook `0xbacf…e0cc`. Both use the official Elysium v4 pool manager `0xe2e1…23f1` and Universal Router `0x1b34…3c1a`, but have different pool keys and launch parameters. ElysPump's route was checked against successful on-chain launches and a read-only launch, buy and sell simulation. See `src/launchpad.ts`.
+### Two ways for wallets to buy
+
+- **Same transaction** (the default): the launch and every wallet buy are one transaction, so nothing can land between them. Charts show the dev wallet as the buyer.
+- **Separate wallet buys**: each wallet sends its own buy. Every buy is signed before launch and sent right behind it; the launch carries a higher tip so it is processed first. A buy that misses retries against the live price. Each wallet pays from its own HYPE, and the dev wallet only tops up a wallet that is short. Buys can land a block after the launch, so another trade can occasionally get in between, and any top-up transfers are visible on the explorer.
+
+### After launch
+
+- **Sell 25 / 50 / 100%** from the wallets you tick, in one transaction paid by the dev wallet. Wallets that used Same transaction need no gas of their own: they get pointed at KitAccount inside that transaction, and each one only obeys the dev wallet it signed for.
+- **Collect** moves every wallet's tokens and HYPE back to the dev wallet.
+- **Take profit**: steps that sell part of one wallet when the market cap reaches a target, shown on a market-cap ladder. They run only while the tab is open and unlocked. Market cap comes from Agora's public token feed.
+
+## Launchpads
+
+All five use the official Elysium v4 pool manager `0xe2e1…23f1` and Universal Router `0x1b34…3c1a`, each with its own pool key and launch format. See `src/launchpad.ts`.
+
+| Launchpad | Factory | Notes |
+| --- | --- | --- |
+| Montra (v4) | `0x38d3…cd15`, hook `0x6b12…f8EC` | One trading fee for buys and sells: 1, 2, 3, 5 or 10% |
+| ElysPump (v3) | `0xbacf…e0cc` | Buy and sell tax 0–10%; dev wallet gets 70% |
+| Kleos (v5) | `0x1c24…2E6A` | Buy and sell tax 1–10%; dev wallet gets 80%; dev buy capped at 5% |
+| PerpMe (v4) | `0xa338…48bd` | 1% pool fee, no transfer tax |
+| Pangea | `0x9Ae1…03CB` | 1% hook fee, 40 HYPE opening market cap; token addresses end in `6ea` |
 
 ## Website (web/)
 
-The main product. The site uses one server function for image uploads, but wallets and transactions remain in the browser:
+The main product. One server function handles image uploads (`web/api/upload-image.mjs`, Vercel Blob); wallets and transactions stay in the browser.
 
-- Keys are made in the browser and encrypted with the user's password (PBKDF2 + AES-GCM) in localStorage. **Download backup** saves the same encrypted file, and the app can restore from it.
-- Users fund the dev wallet by sending HYPE to it, or with one click from MetaMask or Rabby.
-- The launch form chooses Montra or ElysPump v3. ElysPump's buy and sell tax can be set from 0–10%; its platform keeps 30% of collected tax and the dev wallet receives the other 70%. Each launch remembers its launchpad so later sales use the right pool.
-- It uses the same engine as the bot: `src/kit.ts`, `src/launchpad.ts` and `src/deploy.ts`, imported as `@core`.
-- Settings (all optional, at build time): `VITE_FEE_WALLET`, `VITE_FEE_BPS` (default 200, i.e. 2%), `VITE_RPC_URLS`, `VITE_EXPLORER_URL`.
+- **Keys:** made in the browser and encrypted with the user's password (PBKDF2 + AES-GCM) in localStorage. **Download backup** saves the same encrypted file, and the app can restore from it. Users can import wallets by private key, pick any saved wallet as the dev wallet, use saved wallets as the other wallets in a launch, and export every key as a text file.
+- **Funding:** users send HYPE to the dev wallet, or top it up from MetaMask or Rabby in one click. Withdrawals can go to the connected browser wallet.
+- **Shared engine:** it uses the same code as the bot (`src/kit.ts`, `src/launchpad.ts`, `src/deploy.ts`), imported as `@core`.
+- **Settings** (at build time; production values are in `web/.env.production`): `VITE_FEE_WALLET`, `VITE_FEE_BPS`, `VITE_RPC_URLS`, `VITE_EXPLORER_URL`. Image uploads need `BLOB_READ_WRITE_TOKEN` on Vercel (see `web/UPLOADS.md`).
 
 ```
 cd web
 npm ci
 npm run dev      # local site
-npm run build    # static files in web/dist; deploy to Vercel (vercel.json included)
+npm run build    # static files in web/dist
+node verify.mjs  # wallet selection, percentage and upload checks
 ```
 
-To try the site against a local mainnet fork, run `npx hardhat node --port 8547` from the repo root, then start the site with `VITE_RPC_URLS=http://127.0.0.1:8547`. Checked on 7 Nov 2026: a launch with 10 wallets, sell 50%, collect, sell 100%, and lock/unlock all worked from the UI.
+**Deploying:** pushing to `main` on GitHub deploys myrimdon.com on Vercel automatically (project `myrmidon`, root directory `web`).
+
+To try the site against a local mainnet fork, run `npx hardhat node --port 8547` from the repo root, then start the site with `VITE_RPC_URLS=http://127.0.0.1:8547`. Checked on 10 Nov 2026: a same-transaction launch, selling 50% from chosen wallets, take-profit steps, and a separate-buys launch with self-funded wallets, where the dev wallet paid only its own share and no top-up was sent.
 
 ## Telegram bot (src/)
 
-## Run it
+Not live yet. It shares the engine above but still has the older single-launchpad flow.
 
 1. Make a new bot with @BotFather (not Oryn's).
 2. Copy `.env.example` to `.env` and fill in `BOT_TOKEN`, `MASTER_KEY`, `DATABASE_URL` (a new Supabase project, or the same one: tables are prefixed `kit_`), and `FEE_WALLET`.
@@ -47,12 +70,10 @@ Hosting: `render.yaml` works as a Render Blueprint (free plan) with `/health` fo
 - `scripts/fork-test.ts`: the bot's own service code with real 7702 transactions on a local fork:
   1. `npx hardhat node --port 8547`
   2. `npx tsx scripts/fork-test.ts`
+- `web/verify.mjs`: the website's wallet selection, percentage and upload checks.
 
-Last run (7 Nov 2026): all checks passed. A launch with 6 wallets used 1.6M gas.
+## Things to keep in mind
 
-## Before real users
-
-- Do one small real launch yourself (for example 0.05 HYPE dev buy, 2 wallets × 0.02).
-- The contract isn't audited. Keep amounts small at first.
-- Selling uses the launchpad's own pool. If a token graduates to another exchange, sell with the exported keys or through Oryn.
-- Back up `MASTER_KEY`.
+- The contract isn't audited. Keep amounts small until you've done a few real launches.
+- Selling uses the launchpad's own pool. If a token graduates to another exchange, sell with the exported keys.
+- Back up `MASTER_KEY` (bot) and the wallet backup file (website). Without them, keys can't be recovered.
