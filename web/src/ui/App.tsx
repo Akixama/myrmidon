@@ -922,7 +922,6 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
             )}
           </section>
         </div>
-        {st && <TeamPost launch={l} holdings={st.holdings} totalPct={st.totalPct} />}
         <section className="card take-profit">
           <div className="take-profit-head">
             <div>
@@ -1036,49 +1035,6 @@ function Ladder({ now, steps }: { now: number | null; steps: { id: string; targe
       ))}
       {!steps.length && <p className="ladder-empty note">Add a step to place it on the ladder</p>}
     </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Team allocation post: what the team holds, ready to paste into an X post
-// ---------------------------------------------------------------------------
-
-function teamPostText(l: StoredLaunch, holdings: { label: string; address: string; pct: number }[], totalPct: number): string {
-  const pad = launchpadFor(l.launchpad ?? 'montra').name;
-  const lines = [
-    '$' + `${l.symbol} is live on ${pad}. Team allocation, bought at launch:`,
-    '',
-    ...holdings.filter((h) => h.pct > 0).map((h) => `${h.label}: ${h.address} (${h.pct.toFixed(2)}%)`),
-    '',
-    `Team total: ${totalPct.toFixed(2)}% of supply`,
-  ];
-  if (l.txHash) lines.push(`Launch transaction: ${txUrl(l.txHash)}`);
-  return lines.join('\n');
-}
-
-function TeamPost({ launch, holdings, totalPct }: { launch: StoredLaunch; holdings: { label: string; address: string; pct: number }[]; totalPct: number }) {
-  const [copied, setCopied] = useState(false);
-  const text = teamPostText(launch, holdings, totalPct);
-  return (
-    <section className="card team-post">
-      <div className="team-post-head">
-        <div>
-          <h2>Team allocation post</h2>
-          <p className="note">Tell holders which wallets are the team before they find out on a chart. Every address can be checked on the explorer</p>
-        </div>
-        <button
-          className="btn btn-secondary"
-          onClick={() => {
-            void navigator.clipboard.writeText(text);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1600);
-          }}
-        >
-          {copied ? <Check size={16} strokeWidth={1.5} /> : <Copy size={16} strokeWidth={1.5} />} {copied ? 'Copied' : 'Copy post'}
-        </button>
-      </div>
-      <pre className="team-post-text mono">{text}</pre>
-    </section>
   );
 }
 
