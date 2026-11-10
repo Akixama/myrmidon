@@ -28,7 +28,8 @@ export interface MarketToken {
   description?: string | null;
   links?: Record<string, string>;
   holders?: number;
-  tax?: unknown;
+  /** in basis points: buy and sell tax, then how the tax is split (platform, creator, holders, burn) */
+  tax?: { buy?: number; sell?: number; platform?: number; creator?: number; holders?: number; burn?: number } | null;
   pools?: { venue: string; pool: string }[];
 }
 
@@ -92,6 +93,42 @@ export const tokenTrades = (address: string) => get<{ trades: Trade[] }>(`/token
 export const tokenHolders = (address: string) =>
   get<{ count: number; holders: Holder[] }>(`/tokens/${address.toLowerCase()}/holders`).then((r) => ({ count: r.count ?? 0, holders: r.holders ?? [] }));
 
+// ---- Agora's swap route: every venue it knows (other launchpads' pool managers, v3 pools, its own pools) ----
+
+/** Agora's router. A route that sends anywhere else, or asks to approve anything else, is refused. */
+export const AGORA_ROUTER = '0xaf8dec958df2bd664aa661716a8de5fe0417a295';
+
+export interface RouteQuote {
+  amountIn: string;
+  amountOut: string;
+  minAmountOut: string;
+  venue: string;
+  priceImpact: number;
+  /** Agora's own fee on a routed trade, in basis points */
+  feeBps: number;
+  approvals: { kind: string; token: string; spender: string; amount: string }[];
+  transaction: { to: string; data: `0x${string}`; value: string; chainId: number } | null;
+}
+
+/**
+ * A quote, and with `recipient` the transaction that makes it: native HYPE in for a buy, the coin in
+ * for a sell (`amount` in whole units as a decimal string). `slippageBps` sets the transaction's floor.
+ */
+export async function routeQuote(p: { token: string; side: 'buy' | 'sell'; amount: string; recipient?: string; wallet?: string; slippageBps?: number }): Promise<RouteQuote> {
+  const q = new URLSearchParams({ token: p.token.toLowerCase(), side: p.side, amount: p.amount });
+  if (p.recipient) q.set('recipient', p.recipient);
+  if (p.wallet) q.set('wallet', p.wallet);
+  if (p.slippageBps !== undefined) q.set('slippageBps', String(p.slippageBps));
+  const r = await get<RouteQuote>(`/quote?${q}`);
+  if (BigInt(r.amountOut || '0') <= 0n) throw new Error('No route sells this coin right now');
+  if (p.recipient) {
+    const tx = r.transaction;
+    if (!tx || tx.to.toLowerCase() !== AGORA_ROUTER) throw new Error('The swap route came back from an unknown address. Nothing was sent');
+    if (r.approvals.some((a) => a.spender.toLowerCase() !== AGORA_ROUTER || a.token.toLowerCase() !== (p.side === 'sell' ? p.token.toLowerCase() : ''))) throw new Error('The swap route asked for an unexpected approval. Nothing was sent');
+  }
+  return r;
+}
+
 /** Launchpad names as Agora writes them, for the filter row. */
 export const LAUNCHPAD_LABELS: Record<string, string> = {
   montra: 'Montra',
@@ -107,6 +144,9 @@ export const LAUNCHPAD_LABELS: Record<string, string> = {
   eleos: 'Eleos',
   rons: 'RONS',
   quoted: 'Quoted',
+  obol: 'Obol',
+  zyora: 'Zyora',
+  elyxa: 'Elyxa',
   other: 'Other',
 };
 export const launchpadLabel = (id: string) => LAUNCHPAD_LABELS[id] ?? id.charAt(0).toUpperCase() + id.slice(1);

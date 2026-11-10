@@ -11,6 +11,8 @@ import {
   parseAbiItem,
   parseAbiParameters,
   parseEther,
+  formatEther,
+  formatUnits,
   encodeAbiParameters,
   numberToHex,
   zeroAddress,
@@ -24,8 +26,10 @@ import { deadlineIn, decodeExecute, encodeExecute, encodeKitLaunch, encodeSellAl
 import { encodeElysPumpLaunch, encodeKleosLaunch, encodePerpMeLaunch, encodePangeaLaunch, encodeLaunch, kleosTermsAbi, KLEOS_LAUNCHPAD, PANGEA_LAUNCHPAD, pangeaAbi, pangeaMetadataUri, minePangeaSalt, launchpadFor, newSalt, type LaunchpadId, type TokenInfo } from '@core/launchpad';
 import { bundleAuthorizations, client, elysium, logsClient, ensureKitDeployed, sendAsKit, walletFor, type FeeOverride } from './chain';
 import type { SavedWallet, StoredLaunch, Vault } from './vault';
+import { AGORA_ROUTER, routeQuote, type RouteQuote } from './agora';
 
 const erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'function totalSupply() view returns (uint256)']);
+const erc20Meta = parseAbi(['function decimals() view returns (uint8)', 'function approve(address spender, uint256 amount) returns (bool)']);
 const initializeEvent = parseAbiItem('event Initialize(bytes32 indexed id, address indexed currency0, address indexed currency1, uint24 fee, int24 tickSpacing, address hooks, uint160 sqrtPriceX96, int24 tick)');
 
 const FEE_WALLET = import.meta.env.VITE_FEE_WALLET ? getAddress(import.meta.env.VITE_FEE_WALLET as string) : undefined;
@@ -534,6 +538,7 @@ export class Engine {
     const dev = l.dev!;
     const legs = await this.sellLegs(l, pct, walletIndices);
     if (!legs.length) return 0n;
+    if (l.route === 'agora') return (await this.routedSale(l, legs, false)).out;
     const data = encodeSellAll(l.token!, poolOf(l), legs, this.payout, 0n, deadlineIn(600));
     return num(await this.simulate(dev, data, l.wallets.map((w) => w.address)));
   }
@@ -551,9 +556,13 @@ export class Engine {
       const active = l.wallets.filter((w) => legs.some((x) => x.wallet === w.address)).map((w) => privateKeyToAccount(w.key));
       const auths = await bundleAuthorizations(active);
       const before = await this.balance(this.payout);
-      const hash = await sendAsKit(dev, encodeSellAll(l.token!, poolOf(l), legs, this.payout, minus(quote, SLIPPAGE_BPS), deadlineIn(600)), auths);
+      const routed = l.route === 'agora';
+      const devBefore = routed ? await this.balance(dev.address) : 0n;
+      const data = routed ? encodeExecute((await this.routedSale(l, legs, true)).calls) : encodeSellAll(l.token!, poolOf(l), legs, this.payout, minus(quote, SLIPPAGE_BPS), deadlineIn(600));
+      const hash = await sendAsKit(dev, data, auths);
       const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
       if (r.status !== 'success') throw new Error('The sale did not go through. The price moved or the pool changed, and nothing was sold');
+      if (routed) return { hash, received: await this.forwardProceeds(dev, devBefore, r) };
       // The dev wallet pays the gas, so the payout wallet receives exactly the sale.
       return { hash, received: (await this.balance(this.payout)) - before };
     });
@@ -571,17 +580,66 @@ export class Engine {
       const balance = await client.readContract({ address: l.token, abi: erc20, functionName: 'balanceOf', args: [holder.address] });
       if (balance < amount) throw new Error('This wallet no longer holds enough tokens for the take-profit step');
       const legs: SellLeg[] = [{ wallet: holder.address, amount, minOut: 0n, sig: holder.sig }];
-      const pool = poolOf(l);
-      const quote = num(await this.simulate(dev.address, encodeSellAll(l.token, pool, legs, this.payout, 0n, deadlineIn(600)), walletIndex === -1 ? [] : [holder.address]));
+      const routed = l.route === 'agora';
+      const pool = routed ? undefined : poolOf(l);
+      const quote = routed
+        ? (await this.routedSale(l, legs, false)).out
+        : num(await this.simulate(dev.address, encodeSellAll(l.token, pool!, legs, this.payout, 0n, deadlineIn(600)), walletIndex === -1 ? [] : [holder.address]));
       if (quote <= 0n) throw new Error('No sale quote is available for this wallet');
       const auths = walletIndex === -1 ? [] : await bundleAuthorizations([privateKeyToAccount(l.wallets[walletIndex]!.key)]);
       const before = await this.balance(this.payout);
-      const hash = await sendAsKit(dev, encodeSellAll(l.token, pool, legs, this.payout, minus(quote, SLIPPAGE_BPS), deadlineIn(600)), auths);
+      const devBefore = routed ? await this.balance(dev.address) : 0n;
+      const data = routed ? encodeExecute((await this.routedSale(l, legs, true)).calls) : encodeSellAll(l.token, pool!, legs, this.payout, minus(quote, SLIPPAGE_BPS), deadlineIn(600));
+      const hash = await sendAsKit(dev, data, auths);
       await onSent(hash);
       const receipt = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
       if (receipt.status !== 'success') throw new Error('The sale transaction reverted');
+      if (routed) return { hash, received: await this.forwardProceeds(dev, devBefore, receipt) };
       return { hash, received: (await this.balance(this.payout)) - before };
     });
+  }
+
+  /**
+   * A sale through Agora's route, for coins whose pool is on another launchpad's pool manager: in one
+   * transaction the dev wallet gathers the chosen wallets' tokens (as Collect does), approves Agora's
+   * router for exactly that amount, and sells; the HYPE goes straight to your connected wallet.
+   */
+  private async routedSale(l: StoredLaunch, legs: SellLeg[], build: boolean): Promise<{ out: bigint; calls: Call[] }> {
+    const token = l.token!;
+    const dev = l.dev!;
+    // Exact amounts (a leg of 0 means the wallet's whole balance).
+    const amounts = await Promise.all(legs.map((g) => (g.amount > 0n ? g.amount : client.readContract({ address: token, abi: erc20, functionName: 'balanceOf', args: [g.wallet] }))));
+    const total = amounts.reduce((a, b) => a + b, 0n);
+    if (total <= 0n) return { out: 0n, calls: [] };
+    const decimals = await client.readContract({ address: token, abi: erc20Meta, functionName: 'decimals' });
+    const amount = formatUnits(total, decimals);
+    if (!build) return { out: BigInt((await routeQuote({ token, side: 'sell', amount })).amountOut), calls: [] };
+    const q = await routeQuote({ token, side: 'sell', amount, recipient: this.payout, wallet: dev, slippageBps: SLIPPAGE_BPS });
+    const tx = q.transaction!;
+    if (BigInt(tx.value || '0') !== 0n) throw new Error('The sale route asked for HYPE. Nothing was sent');
+    const calls: Call[] = legs.flatMap((g, i) =>
+      g.wallet.toLowerCase() === dev.toLowerCase() ? [] : [{ target: g.wallet, value: 0n, data: encodeSweepFor(token, amounts[i]!, dev, g.sig) }],
+    );
+    calls.push({ target: token, value: 0n, data: encodeFunctionData({ abi: erc20Meta, functionName: 'approve', args: [getAddress(AGORA_ROUTER), total] }) });
+    calls.push({ target: getAddress(AGORA_ROUTER), value: 0n, data: tx.data });
+    return { out: BigInt(q.amountOut), calls };
+  }
+
+  /**
+   * Agora's router pays a routed sale to the dev wallet, so pass exactly what came in on to your
+   * connected wallet (the sale's own gas is added back, since the dev wallet paid it).
+   */
+  private async forwardProceeds(dev: PrivateKeyAccount, before: bigint, r: { gasUsed: bigint; effectiveGasPrice: bigint }): Promise<bigint> {
+    const after = await this.balance(dev.address);
+    const proceeds = after + r.gasUsed * r.effectiveGasPrice - before;
+    if (proceeds <= 0n) return 0n;
+    const fees = await client.estimateFeesPerGas();
+    const sendGas = 21_000n * (fees.maxFeePerGas ?? 0n) * 2n;
+    const amount = proceeds <= after - sendGas ? proceeds : after - sendGas;
+    if (amount <= 0n) return 0n;
+    const h = await walletFor(dev).sendTransaction({ to: this.payout, value: amount });
+    await client.waitForTransactionReceipt({ hash: h, timeout: 120_000 });
+    return amount;
   }
 
   /** Moves every bundle wallet's tokens and HYPE back to the dev wallet that launched. */
@@ -625,8 +683,9 @@ export class Engine {
   // ---- buying a coin that is already trading ----
 
   /**
-   * Prices buying `token` with each chosen wallet in one transaction from the active dev wallet.
-   * Every wallet receives its own tokens; the dev wallet pays all of it. Charts show one buy.
+   * Prices buying `token` with each chosen wallet: through a HYPE pool on the main pool manager, or
+   * through Agora's route (other launchpads' pools), whichever gives more tokens. `bundle` is one
+   * transaction from the dev wallet; `separate` has each wallet send its own buy.
    */
   async previewBuy(info: BuyInfo, picks: { address: Address; amount: bigint }[], mode: BuyMode = 'bundle'): Promise<BuyPreview> {
     if (!picks.length) throw new Error('Choose at least one wallet');
@@ -637,47 +696,31 @@ export class Engine {
     if (picks.some((p) => !saved.has(p.address.toLowerCase()))) throw new Error('Buy only with wallets saved here');
     const token = getAddress(info.token);
     const dev = this.dev.address;
-    const pools = await hypePoolsFor(token);
-    if (!pools.length) throw new Error(`$${info.symbol} has no HYPE pool Myrimdon can buy through. Buy it on ${info.venue} instead`);
     const spend = picks.reduce((a, p) => a + p.amount, 0n);
     const fee = feeFor(spend);
     const before = await Promise.all(picks.map((p) => client.readContract({ address: token, abi: erc20, functionName: 'balanceOf', args: [p.address] })));
-    // Price the whole plan on every HYPE pool and keep the one that gives the most tokens.
-    const tried = await mapLimit(pools, 4, async (pool) => {
-      try {
-        const rets = decodeExecute(await this.simulate(dev, encodeExecute(buyCalls(token, pool, picks, picks.map(() => 0n), fee, true))));
-        const outs = picks.map((_, i) => num(rets[rets.length - picks.length + i]!) - before[i]!);
-        return { pool, outs, total: outs.reduce((a, b) => a + b, 0n) };
-      } catch {
+    const direct = await this.priceDirect(token, picks, fee, before).catch(() => null);
+    // Agora's route reaches pools the main pool manager doesn't have. Use it when there's no direct
+    // pool, or when it gives clearly more for the first wallet's buy.
+    const probe = await routeQuote({ token, side: 'buy', amount: formatEther(picks[0]!.amount) }).catch(() => null);
+    let routed: Priced | null = null;
+    if (probe && (!direct || BigInt(probe.amountOut) > direct.outs[0]! + direct.outs[0]! / 200n)) {
+      routed = await this.priceRouted(token, picks, fee, before, mode).catch((e) => {
+        if (!direct) throw e;
         return null;
-      }
-    });
-    const ranked = tried.filter((t): t is NonNullable<typeof t> => !!t && t.total > 0n).sort((a, b) => (b.total > a.total ? 1 : b.total < a.total ? -1 : 0));
-    // Best price first, keep the first pool whose real transaction would go through: some hooks
-    // allow a priced call but refuse the actual buy.
-    let best: (typeof ranked)[number] | undefined;
-    let minOuts: bigint[] = [];
-    let est: bigint | null = null;
-    for (const r of ranked) {
-      const floors = r.outs.map((o) => minus(o, SLIPPAGE_BPS));
-      const data = encodeExecute(buyCalls(token, r.pool, picks, floors, fee, false));
-      est = await client.estimateGas({ account: dev, to: dev, data, stateOverride: [{ address: dev, code: kitCode, balance: BIG }] }).catch(() => null);
-      // A node that can't estimate with the kit code in place: check the exact call instead, with room to spare.
-      if (!est) est = await this.simulate(dev, data).then(() => 900_000n + 300_000n * BigInt(picks.length), () => null);
-      if (est) {
-        best = r;
-        minOuts = floors;
-        break;
-      }
+      });
     }
-    if (!best || !est) throw new Error(`No pool would sell $${info.symbol} for HYPE right now. Nothing was bought`);
+    const best = routed ?? direct;
+    if (!best) throw new Error(`Nothing sells $${info.symbol} for HYPE right now, on any pool Myrimdon or Agora can reach. Nothing was bought`);
+
+    let minOuts = best.minOuts;
     const [balance, fees, supply] = await Promise.all([
       this.balance(dev),
       client.estimateFeesPerGas(),
       client.readContract({ address: token, abi: erc20, functionName: 'totalSupply' }),
     ]);
     const maxFee = fees.maxFeePerGas ?? 0n;
-    let gasUnits = (est * 13n) / 10n + 50_000n;
+    let gasUnits = (best.est * 13n) / 10n + 50_000n;
     let gasCost = gasUnits * maxFee;
     let devNeeded = spend + fee + gasCost;
     let walletShort = picks.map(() => 0n);
@@ -686,15 +729,18 @@ export class Engine {
       // Each wallet sends its own buy and pays its own gas. The dev wallet first tops up only
       // the wallets that are short, and pays the kit fee, in one transaction.
       const own = picks[0]!;
+      const leg = best.legs[0]!;
       const one = await client
-        .estimateGas({ account: own.address, to: best.pool.router, value: own.amount, data: encodeWalletBuy(token, best.pool, own.amount, 0n, own.address, deadlineIn(300)), stateOverride: [{ address: own.address, balance: BIG }] })
+        .estimateGas({ account: own.address, to: leg.target, value: leg.value, data: leg.data, stateOverride: [{ address: own.address, balance: BIG }] })
         .catch(() => null);
       buyGas = one ? (one * 13n) / 10n + 40_000n : SEPARATE_BUY_GAS;
-      // The buys can land in any order, and a later one gets a little less, so every floor
-      // uses the worst rate in the quote.
-      const scale = 10n ** 18n;
-      const worst = picks.reduce<bigint | null>((m, p, i) => { const r = (best!.outs[i]! * scale) / p.amount; return m === null || r < m ? r : m; }, null) ?? 0n;
-      minOuts = picks.map((p) => minus((p.amount * worst) / scale, SLIPPAGE_BPS));
+      if (best.route === 'pool') {
+        // The buys can land in any order, and a later one gets a little less, so every floor
+        // uses the worst rate in the quote.
+        const scale = 10n ** 18n;
+        const worst = picks.reduce<bigint | null>((m, p, i) => { const r = (best.outs[i]! * scale) / p.amount; return m === null || r < m ? r : m; }, null) ?? 0n;
+        minOuts = picks.map((p) => minus((p.amount * worst) / scale, SLIPPAGE_BPS));
+      }
       const sepMax = separateMaxFee(fees);
       const bals = await Promise.all(picks.map((p) => this.balance(p.address)));
       walletShort = picks.map((p, i) => {
@@ -711,7 +757,10 @@ export class Engine {
     const labels = new Map(this.vault.data.wallets.map((w) => [w.address.toLowerCase(), w.address.toLowerCase() === dev.toLowerCase() ? 'Dev wallet' : w.label]));
     return {
       info: { ...info, token },
+      route: best.route,
       pool: best.pool,
+      venue: best.venue,
+      routeFeeBps: best.feeBps,
       wallets: picks.map((p, i) => ({ address: p.address, label: labels.get(p.address.toLowerCase()) ?? short(p.address), amount: p.amount, out: best.outs[i]!, minOut: minOuts[i]!, pct: pctOf(best.outs[i]!, supply) })),
       spend,
       fee,
@@ -725,6 +774,63 @@ export class Engine {
       walletShort,
       buyGas,
     };
+  }
+
+  /** The best HYPE pool on the main pool manager for this plan, or null. */
+  private async priceDirect(token: Address, picks: { address: Address; amount: bigint }[], fee: bigint, before: bigint[]): Promise<Priced | null> {
+    const dev = this.dev.address;
+    const pools = await hypePoolsFor(token);
+    if (!pools.length) return null;
+    // Price the whole plan on the deepest HYPE pools and keep the one that gives the most tokens.
+    const tried = await mapLimit(pools, 4, async (pool) => {
+      try {
+        const rets = decodeExecute(await this.simulate(dev, encodeExecute(buyCalls(token, pool, picks, picks.map(() => 0n), fee, true))));
+        const outs = picks.map((_, i) => num(rets[rets.length - picks.length + i]!) - before[i]!);
+        return { pool, outs, total: outs.reduce((a, b) => a + b, 0n) };
+      } catch {
+        return null;
+      }
+    });
+    const ranked = tried.filter((t): t is NonNullable<typeof t> => !!t && t.total > 0n).sort((a, b) => (b.total > a.total ? 1 : b.total < a.total ? -1 : 0));
+    // Best price first, keep the first pool whose real transaction would go through: some hooks
+    // allow a priced call but refuse the actual buy.
+    for (const r of ranked) {
+      const floors = r.outs.map((o) => minus(o, SLIPPAGE_BPS));
+      const data = encodeExecute(buyCalls(token, r.pool, picks, floors, fee, false));
+      let est = await client.estimateGas({ account: dev, to: dev, data, stateOverride: [{ address: dev, code: kitCode, balance: BIG }] }).catch(() => null);
+      // A node that can't estimate with the kit code in place: check the exact call instead, with room to spare.
+      if (!est) est = await this.simulate(dev, data).then(() => 900_000n + 300_000n * BigInt(picks.length), () => null);
+      if (est) return { route: 'pool', pool: r.pool, venue: 'Uniswap v4', feeBps: 0, outs: r.outs, minOuts: floors, est, legs: directLegs(token, r.pool, picks, floors) };
+    }
+    return null;
+  }
+
+  /** The plan through Agora's route: one quoted transaction per wallet, each paying out to that wallet. */
+  private async priceRouted(token: Address, picks: { address: Address; amount: bigint }[], fee: bigint, _before: bigint[], mode: BuyMode): Promise<Priced> {
+    const dev = this.dev.address;
+    const { legs, quotes } = await routedLegs(token, picks);
+    let outs = quotes.map((q) => BigInt(q.amountOut));
+    let minOuts = quotes.map((q) => BigInt(q.minAmountOut));
+    let est = 0n;
+    if (mode === 'bundle') {
+      // Agora's router pays whoever sends the transaction, so in one transaction the dev wallet
+      // receives every buy. Measure each buy as it lands (each one moves the price for the next)...
+      const devBal = { target: token, value: 0n, data: encodeFunctionData({ abi: erc20, functionName: 'balanceOf', args: [dev] }) };
+      const start = await client.readContract({ address: token, abi: erc20, functionName: 'balanceOf', args: [dev] });
+      let rets: Hex[];
+      try {
+        rets = decodeExecute(await this.simulate(dev, encodeExecute(legs.flatMap((leg) => [leg, devBal]))));
+      } catch {
+        throw new Error(picks.length > 1 ? 'This many buys in one transaction would move the price past the 5% floor. Use fewer wallets, smaller amounts or Separate buys' : 'The route would not fill this buy right now. Nothing was bought');
+      }
+      let last = start;
+      outs = picks.map((_, i) => { const now = num(rets[i * 2 + 1]!); const got = now - last; last = now; return got; });
+      // ...then send each wallet its share, 2% under the quote so a small move doesn't undo the buy.
+      minOuts = outs.map((o) => minus(o, ROUTE_SHARE_BPS));
+      const data = encodeExecute([...legs, ...shareCalls(token, dev, picks, minOuts), ...feeCalls(fee)]);
+      est = (await client.estimateGas({ account: dev, to: dev, data, stateOverride: [{ address: dev, code: kitCode, balance: BIG }] }).catch(() => null)) ?? 900_000n + 450_000n * BigInt(picks.length);
+    }
+    return { route: 'agora', pool: undefined, venue: quotes[0]!.venue, feeBps: quotes[0]!.feeBps, outs, minOuts, est, legs };
   }
 
   /**
@@ -744,6 +850,8 @@ export class Engine {
         const account = privateKeyToAccount(key);
         return { address: account.address, key, sig: await signController(account, dev.address, elysium.id) };
       }));
+      // Fresh transactions: the direct pool with the previewed floors, or Agora's route quoted again now.
+      const legs = p.route === 'agora' ? (await routedLegs(p.info.token, p.wallets)).legs : directLegs(p.info.token, p.pool!, p.wallets, p.wallets.map((w) => w.minOut));
       let hash: Hex;
       let block: bigint;
       const failed: string[] = [];
@@ -751,7 +859,7 @@ export class Engine {
       if (p.mode === 'separate') {
         // 1. Top up the wallets that are short and pay the kit fee, in one transaction.
         const funding: { target: Address; value: bigint; data: Hex }[] = p.wallets.map((w, i) => ({ target: w.address, value: p.walletShort[i] ?? 0n, data: '0x' as Hex })).filter((c) => c.value > 0n);
-        if (p.fee > 0n && FEE_WALLET) funding.push({ target: FEE_WALLET, value: p.fee, data: '0x' });
+        funding.push(...feeCalls(p.fee));
         if (funding.length) {
           const fh = await sendAsKit(dev, encodeExecute(funding));
           const fr = await client.waitForTransactionReceipt({ hash: fh, timeout: 120_000 });
@@ -761,22 +869,13 @@ export class Engine {
         const fees = await client.estimateFeesPerGas();
         const maxFeePerGas = separateMaxFee(fees);
         const maxPriorityFeePerGas = (fees.maxPriorityFeePerGas ?? 0n) * 2n + 1n;
-        const raws = await Promise.all(p.wallets.map(async (w) => {
+        const raws = await Promise.all(p.wallets.map(async (w, i) => {
           const key = keys.get(w.address.toLowerCase());
           if (!key) throw new Error(`${w.label} is no longer saved here`);
           const account = privateKeyToAccount(key);
           const nonce = await client.getTransactionCount({ address: account.address, blockTag: 'pending' });
-          return account.signTransaction({
-            chainId: elysium.id,
-            type: 'eip1559',
-            to: p.pool.router,
-            value: w.amount,
-            data: encodeWalletBuy(p.info.token, p.pool, w.amount, w.minOut, account.address, deadlineIn(300)),
-            nonce,
-            gas: p.buyGas,
-            maxFeePerGas,
-            maxPriorityFeePerGas,
-          });
+          const leg = legs[i]!;
+          return account.signTransaction({ chainId: elysium.id, type: 'eip1559', to: leg.target, value: leg.value, data: leg.data, nonce, gas: p.buyGas, maxFeePerGas, maxPriorityFeePerGas });
         }));
         // A send error can mean the RPC lost its reply after taking the transaction: keep its hash and wait for it.
         const hashes = await Promise.all(raws.map((raw) => client.sendRawTransaction({ serializedTransaction: raw }).catch(() => keccak256(raw))));
@@ -793,8 +892,9 @@ export class Engine {
           blocks: signed.map((s) => { const i = byAddress.get(s.address.toLowerCase())!; return receipts[i] ? receipts[i]!.blockNumber.toString() : null; }),
         };
       } else {
-        const calls = buyCalls(p.info.token, p.pool, p.wallets, p.wallets.map((w) => w.minOut), p.fee, false);
-        hash = await sendAsKit(dev, encodeExecute(calls), [], { gas: p.gasUnits });
+        // Through Agora's route the dev wallet receives every buy, then passes each wallet its share.
+        const shares = p.route === 'agora' ? shareCalls(p.info.token, dev.address, p.wallets, p.wallets.map((w) => w.minOut)) : [];
+        hash = await sendAsKit(dev, encodeExecute([...legs, ...shares, ...feeCalls(p.fee)]), [], { gas: p.gasUnits });
         onSent?.(hash);
         const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
         if (r.status !== 'success') throw new Error('The buy did not go through. The price moved more than 5%, and nothing was bought');
@@ -805,7 +905,9 @@ export class Engine {
       if (existing) {
         await this.vault.update(() => {
           for (const w of signed) if (!existing.wallets.some((x) => x.address === w.address)) existing.wallets.push(w);
-          existing.pool = p.pool;
+          // Keep a direct pool once known: it sells without the route's fee.
+          if (p.route === 'pool') { existing.pool = p.pool; existing.route = 'pool'; }
+          else if (!existing.pool) existing.route = 'agora';
         });
         return { launch: existing, failed };
       }
@@ -831,6 +933,7 @@ export class Engine {
         dev: dev.address,
         bought: true,
         pool: p.pool,
+        route: p.route,
       };
       await this.vault.update((v) => v.launches.push(record));
       return { launch: record, failed };
@@ -904,7 +1007,13 @@ export interface BuyInfo {
 
 export interface BuyPreview {
   info: BuyInfo;
-  pool: Pool;
+  /** pool: a HYPE pool on the main pool manager. agora: Agora's route, which reaches other launchpads' pools */
+  route: BuyRoute;
+  pool: Pool | undefined;
+  /** where the buy fills, as Agora names it */
+  venue: string;
+  /** Agora's fee on a routed buy, in basis points (0 for a direct pool) */
+  routeFeeBps: number;
   wallets: { address: Address; label: string; amount: bigint; out: bigint; minOut: bigint; pct: number }[];
   spend: bigint;
   fee: bigint;
@@ -923,8 +1032,47 @@ export interface BuyPreview {
 }
 
 export type BuyMode = 'bundle' | 'separate';
+export type BuyRoute = 'pool' | 'agora';
 
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+
+type Call = { target: Address; value: bigint; data: Hex };
+
+/** One priced way to make a buy: per wallet, its expected tokens, its floor and its transaction. */
+interface Priced {
+  route: BuyRoute;
+  pool: Pool | undefined;
+  venue: string;
+  feeBps: number;
+  outs: bigint[];
+  minOuts: bigint[];
+  est: bigint;
+  legs: Call[];
+}
+
+/** Through Agora's route, how far under the quote each wallet's share is set (the rest stays in the dev wallet). */
+const ROUTE_SHARE_BPS = 200;
+const transferAbi = parseAbi(['function transfer(address to, uint256 amount) returns (bool)']);
+/** The dev wallet passes each other wallet its share of a routed buy. */
+const shareCalls = (token: Address, dev: Address, picks: { address: Address }[], shares: bigint[]): Call[] =>
+  picks.flatMap((p, i) => (p.address.toLowerCase() === dev.toLowerCase() || !shares[i] ? [] : [{ target: token, value: 0n, data: encodeFunctionData({ abi: transferAbi, functionName: 'transfer', args: [p.address, shares[i]!] }) }]));
+
+const feeCalls = (fee: bigint): Call[] => (fee > 0n && FEE_WALLET ? [{ target: FEE_WALLET, value: fee, data: '0x' }] : []);
+
+/** Each wallet's buy through a direct HYPE pool, its tokens sent to that wallet. */
+const directLegs = (token: Address, pool: Pool, picks: { address: Address; amount: bigint }[], floors: bigint[]): Call[] =>
+  picks.map((p, i) => ({ target: pool.router, value: p.amount, data: encodeWalletBuy(token, pool, p.amount, floors[i] ?? 0n, p.address, deadlineIn(300)) }));
+
+/** Each wallet's buy through Agora's route, quoted now with a 5% floor and its tokens sent to that wallet. */
+async function routedLegs(token: Address, picks: { address: Address; amount: bigint }[]): Promise<{ legs: Call[]; quotes: RouteQuote[] }> {
+  const quotes = await mapLimit(picks, 3, (p) => routeQuote({ token, side: 'buy', amount: formatEther(p.amount), recipient: p.address, slippageBps: SLIPPAGE_BPS }));
+  const legs = quotes.map((q, i) => {
+    const tx = q.transaction!;
+    if (BigInt(tx.value) !== picks[i]!.amount) throw new Error('The swap route priced a different amount. Nothing was sent');
+    return { target: getAddress(AGORA_ROUTER), value: BigInt(tx.value), data: tx.data };
+  });
+  return { legs, quotes };
+}
 const balanceOfAbi = parseAbi(['function balanceOf(address) view returns (uint256)']);
 
 /** One buy per wallet through the Universal Router, then the kit fee. With `measure`, each wallet's balance is read after. */

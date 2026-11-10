@@ -54,6 +54,7 @@ export interface StoredLaunch {
   bought?: boolean; // a coin bought on the Tokens page, not launched here
   pool?: Pool; // the HYPE pool it was bought through (launches use their launchpad's pool)
   venue?: string; // where it was launched, as Agora names it
+  route?: 'pool' | 'agora'; // agora: bought and sold through Agora's route (other launchpads' pools)
 }
 
 /** A wallet the user keeps here: made by Myrimdon or imported by private key. */
@@ -251,6 +252,21 @@ export class Vault {
     const v = new Vault(data, key, salt, account);
     if (raw) await v.save(); // restoring from a backup file
     return v;
+  }
+
+  /** Reopens this account's wallets with a key held from an earlier unlock (engine/session.ts). */
+  static async resume(account: Address, key: CryptoKey): Promise<Vault> {
+    const text = read(walletStorageKey(account));
+    if (!text) throw new Error('No Myrimdon wallets for this account in this browser');
+    const s = parse(text);
+    if (s.v !== 2 || s.account.toLowerCase() !== account.toLowerCase()) throw new Error('These wallets belong to another account');
+    const salt = unb64(s.salt);
+    return new Vault(await open(s, key, 'The held session no longer opens these wallets'), key, salt, account);
+  }
+
+  /** The vault's key, for holding the session. It can't be exported: only kept and reused. */
+  get sessionKey(): CryptoKey {
+    return this.key;
   }
 
   /** Reads an old password vault (this browser's, or an old backup file) so it can be moved. */

@@ -5,6 +5,7 @@ import { isAddress, parseEther, type Address, type Hex } from 'viem';
 import { addressUrl, client, connectedAddress, fundFromInjected, hasInjectedWallet, signWithInjected, txUrl, watchAccounts } from '../engine/chain';
 import { Engine, MAX_DEV_PCT, MAX_WALLET_PCT, MAX_WALLETS, feeFor, type Draft, type LaunchState, type Preview } from '../engine/engine';
 import { currentMarketCapUsd } from '../engine/marketCap';
+import { SESSION_MS, clearSession, heldSession, holdSession } from '../engine/session';
 import { Vault, unlockMessage, type StoredLaunch, type TakeProfitOrder } from '../engine/vault';
 import { CopyText, Logo, RankList, blockFmt, hype, pctText, short } from './parts';
 import { TokenList, TokenPage } from './Tokens';
@@ -42,12 +43,61 @@ function download(blob: Blob, name: string) {
 // Entry: connect a browser wallet; its signature unlocks this account's wallets
 // ---------------------------------------------------------------------------
 
+// The unlocked app, kept while you visit the landing page and come back (engine/session.ts keeps
+// it across reloads). Both expire SESSION_MS after the app was last open.
+let kept: { engine: Engine; until: number } | null = null;
+
 export function AppRoot() {
-  const [engine, setEngine] = useState<Engine | null>(null);
+  const [engine, setEngine] = useState<Engine | null>(() => (kept && kept.until > Date.now() ? kept.engine : null));
+  const [resuming, setResuming] = useState(() => !engine);
+
+  // After a reload: reopen a held session if the same account is still connected in the wallet.
+  useEffect(() => {
+    if (engine) return;
+    let live = true;
+    void (async () => {
+      try {
+        const held = await heldSession();
+        const eth = window.ethereum;
+        if (held && eth) {
+          const [a] = ((await eth.request({ method: 'eth_accounts' })) as string[]) ?? [];
+          if (a && a.toLowerCase() === held.account.toLowerCase()) {
+            const e = new Engine(await Vault.resume(held.account, held.key));
+            if (live) setEngine(e);
+          }
+        }
+      } catch {
+        /* sign in as usual */
+      } finally {
+        if (live) setResuming(false);
+      }
+    })();
+    return () => { live = false; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // While the app is open, keep the session fresh; leaving starts the 15 minutes.
+  useEffect(() => {
+    if (!engine) return;
+    const hold = () => {
+      kept = { engine, until: Date.now() + SESSION_MS };
+      void holdSession(engine.vault.account, engine.vault.sessionKey);
+    };
+    hold();
+    const t = setInterval(hold, 60_000);
+    // Leaving keeps it (unless Disconnect just cleared it).
+    return () => { clearInterval(t); if (kept?.engine === engine) hold(); };
+  }, [engine]);
+
+  const lock = useCallback(() => {
+    kept = null;
+    void clearSession();
+    setEngine(null);
+  }, []);
   // Switching or disconnecting accounts in the wallet locks the app.
-  useEffect(() => (engine ? watchAccounts(() => setEngine(null)) : undefined), [engine]);
+  useEffect(() => (engine ? watchAccounts(lock) : undefined), [engine, lock]);
+  if (!engine && resuming) return null;
   if (!engine) return <Gate onReady={setEngine} />;
-  return <Shell engine={engine} onLock={() => setEngine(null)} />;
+  return <Shell engine={engine} onLock={lock} />;
 }
 
 type GateStep =

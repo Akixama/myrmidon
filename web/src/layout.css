@@ -1525,3 +1525,19 @@ a.tk-row:hover { background: rgba(239, 233, 222, 0.03); }
 .tk-icon-empty img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .tk-amount-head { display: flex; justify-content: space-between; align-items: baseline; margin: 16px 0 8px; font-size: 13px; line-height: 20px; color: var(--text-2); }
 .tk-buy > .note:first-of-type { margin-bottom: 12px; }
+.tk-about { padding: 20px; }
+.tk-desc { margin: 8px 0 0; font-size: 14px; line-height: 22px; color: var(--text-2); max-width: 72ch; }
+.tk-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; margin: 16px 0 0; }
+.tk-facts > div { display: grid; gap: 2px; min-width: 0; }
+.tk-facts dt { font-size: 12px; line-height: 16px; color: var(--muted); }
+.tk-facts dd { margin: 0; font-size: 14px; line-height: 20px; color: var(--text); overflow-wrap: anywhere; }
+.tk-facts dd a { color: var(--text); }
+@media (max-width: 720px) { .tk-facts { grid-template-columns: 1fr; } }
+@media (max-width: 1100px) { .tk-about { order: 3; } .tk-feed { order: 4; } }
+.tk-filter-btn { height: 40px; }
+.tk-filter-btn.on { border-color: rgba(200, 105, 58, 0.6); }
+.tk-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(240px, 1.3fr); gap: 12px 16px; padding: 16px; margin-bottom: 12px; align-items: end; }
+.tk-age .segmented { grid-template-columns: repeat(5, 1fr); }
+.tk-filters-foot { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.tk-filters-foot .note { margin: 0; }
+@media (max-width: 1100px) { .tk-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } .tk-age { grid-column: 1 / -1; } }
