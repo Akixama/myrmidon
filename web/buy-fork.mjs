@@ -24,12 +24,15 @@ for (const addr of (process.env.TOKENS ?? '').split(',')) {
   const ids = process.env.POOL ? [process.env.POOL] : t.pools.map((p) => p.pool);
   const info = { token: t.address, name: t.name, symbol: t.symbol, image: '', launchpad: t.launchpad, venue: t.launchpad, poolIds: ids };
   const t0 = Date.now();
-  const p = await e.previewBuy(info, wallets.map((w, i) => ({ address: w.address, amount: parseEther(['0.3', '0.2', '0.1'][i]) })));
+  const p = await e.previewBuy(info, wallets.map((w, i) => ({ address: w.address, amount: parseEther(['0.3', '0.2', '0.1'][i]) })), process.env.MODE ?? 'bundle');
   console.log('preview ms', Date.now() - t0, 'pool', p.pool, 'gas', p.gasUnits, 'fee', formatEther(p.fee), 'pcts', p.wallets.map((w) => w.pct));
   const id = keccak256(encodeAbiParameters(parseAbiParameters('address,address,uint24,int24,address'), ['0x0000000000000000000000000000000000000000', t.address, p.pool.fee, p.pool.tickSpacing, p.pool.hooks]));
   console.log('best pool id', id);
   if (live) continue;
-  const rec = await e.buy(p);
+  const res = await e.buy(p);
+  const rec = res.launch;
+  console.log('mode', p.mode, 'failed', res.failed, 'short', p.walletShort.map(String), 'buyGas', p.buyGas);
+  if (p.mode === 'separate') { const hs = rec.separateBuyHashes; console.log('separate hashes', hs?.length, 'blocks', rec.separateBuyBlocks); }
   const bals = await Promise.all(wallets.map((w) => client.readContract({ address: t.address, abi: [{ type: 'function', name: 'balanceOf', stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'uint256' }] }], functionName: 'balanceOf', args: [w.address] })));
   bals.forEach((b, i) => assert.ok(b >= p.wallets[i].minOut && b > 0n, 'wallet ' + i + ' got its tokens'));
   console.log('bought, balances', bals.map(String), 'record wallets', rec.wallets.length, 'bought', rec.bought);
@@ -39,7 +42,7 @@ for (const addr of (process.env.TOKENS ?? '').split(',')) {
   console.log('sold wallet 2: received', formatEther(s.received), 'payout delta', formatEther(after - before));
   assert.ok(s.received > 0n);
   const again = await e.previewBuy(info, [{ address: wallets[1].address, amount: parseEther('0.05') }]);
-  const rec2 = await e.buy(again);
+  const rec2 = (await e.buy(again)).launch;
   assert.equal(rec2.id, rec.id, 'second buy merges into the same coin');
   console.log('second buy merged ok');
 }

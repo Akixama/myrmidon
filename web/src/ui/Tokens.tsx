@@ -5,7 +5,7 @@ import { createChart, ColorType, CrosshairMode, type IChartApi, type ISeriesApi,
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatEther, parseEther, type Address, type Hex } from 'viem';
 import { addressUrl, client, fundFromInjected, txUrl } from '../engine/chain';
-import { Engine, MAX_BUY_WALLETS, warmPools, type BuyPreview } from '../engine/engine';
+import { Engine, MAX_BUY_WALLETS, warmPools, type BuyMode, type BuyPreview } from '../engine/engine';
 import {
   age,
   launchpadLabel,
@@ -360,7 +360,10 @@ function BuyPanel({ engine, t, onBought }: { engine: Engine; t: MarketToken; onB
     return [...(d ? [{ ...d, label: 'Dev wallet' }] : []), ...all.filter((w) => w.address !== dev)];
   }, [engine, dev]);
   const [picked, setPicked] = useState<Address[]>(() => (wallets[0] ? [wallets[0].address] : []));
+  const [mode, setMode] = useState<BuyMode>('bundle');
   const [same, setSame] = useState(true);
+  const [done, setDone] = useState<{ id: string; failed: string[] } | null>(null);
+  const [copied, setCopied] = useState(false);
   const [each, setEach] = useState('0.1');
   const [amounts, setAmounts] = useState<Record<string, string>>({});
   const [preview, setPreview] = useState<BuyPreview | null>(null);
@@ -371,7 +374,7 @@ function BuyPanel({ engine, t, onBought }: { engine: Engine; t: MarketToken; onB
 
   useEffect(() => { void warmPools(t.address); }, [t.address]);
   useEffect(() => { engine.balance(engine.payout).then(setMain, () => {}); }, [engine, preview]);
-  useEffect(() => { setPreview(null); }, [picked, same, each, amounts]);
+  useEffect(() => { setPreview(null); }, [picked, same, each, amounts, mode]);
 
   const v4 = (t.pools ?? []).filter((p) => /^0x[0-9a-fA-F]{64}$/.test(p.pool));
   const toggle = (a: Address) =>
@@ -391,6 +394,7 @@ function BuyPanel({ engine, t, onBought }: { engine: Engine; t: MarketToken; onB
       setPreview(await engine.previewBuy(
         { token: t.address, name: t.name, symbol: t.symbol, image: t.image ?? '', launchpad: t.launchpad, venue: launchpadLabel(t.launchpad), poolIds: v4.map((p) => p.pool as Hex) },
         picked.map((a) => ({ address: a, amount: parseEther(amountFor(a)) })),
+        mode,
       ));
     } catch (e) {
       setErr(errText(e));
@@ -410,8 +414,13 @@ function BuyPanel({ engine, t, onBought }: { engine: Engine; t: MarketToken; onB
         if (r.status !== 'success') throw new Error('The payment from your wallet did not go through. Nothing was bought');
       }
       setState('buying');
-      const rec = await engine.buy(preview, setSent);
-      onBought(rec.id);
+      const r = await engine.buy(preview, setSent);
+      if (r.failed.length) {
+        setDone({ id: r.launch.id, failed: r.failed });
+        setPreview(null);
+        setState('idle');
+        setSent(null);
+      } else onBought(r.launch.id);
     } catch (e) {
       setErr(errText(e));
       setPreview(null);
@@ -429,7 +438,18 @@ function BuyPanel({ engine, t, onBought }: { engine: Engine; t: MarketToken; onB
         <h2>Buy ${t.symbol}</h2>
         <span className="mono muted">{picked.length} / {Math.min(MAX_BUY_WALLETS, wallets.length)}</span>
       </div>
-      <p className="note">One transaction from your dev wallet. Each wallet gets its own tokens</p>
+      <div className="segmented" style={{ margin: '4px 0 10px' }}>
+        <button className={mode === 'bundle' ? 'on' : ''} onClick={() => setMode('bundle')}>One transaction</button>
+        <button className={mode === 'separate' ? 'on' : ''} onClick={() => setMode('separate')}>Separate buys</button>
+      </div>
+      <p className="note">
+        {mode === 'bundle'
+          ? 'Your dev wallet buys for every wallet in one transaction. Charts show one buy'
+          : "Each wallet sends its own buy, so charts show each one as a buyer. Post which wallets are your team's"}
+        {mode === 'separate' && picked.length > 0 && (
+          <> · <button type="button" className="link-btn" onClick={() => { void navigator.clipboard.writeText(picked.join('\n')).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}>{copied ? 'Copied' : 'Copy addresses'}</button></>
+        )}
+      </p>
       <div className="wallet-chips tk-chips">
         {wallets.map((w) => (
           <button
@@ -485,11 +505,20 @@ function BuyPanel({ engine, t, onBought }: { engine: Engine; t: MarketToken; onB
           </div>
           <dl className="costs">
             <div><dt>Buys</dt><dd className="mono">{hype(preview.spend)} HYPE</dd></div>
-            <div><dt>Fee and gas</dt><dd className="mono">{hype(preview.fee + preview.gasCost)} HYPE</dd></div>
-            <div className="costs-total"><dt>You pay</dt><dd className="mono">{hype(payAmount)} HYPE</dd></div>
+            <div><dt>Fee and gas</dt><dd className="mono">{hype(preview.fee + preview.gasCost)} HYPE</dd></div>            <div className="costs-total"><dt>You pay</dt><dd className="mono">{hype(payAmount)} HYPE</dd></div>
           </dl>
-          <p className="note" style={{ marginTop: 8 }}>Every buy has a 5% price floor. Charts show one buy from your dev wallet</p>
+          <p className="note" style={{ marginTop: 8 }}>
+            {preview.mode === 'separate'
+              ? `Every buy has a 5% price floor. Wallets pay their own buy and gas${preview.walletShort.some((x) => x > 0n) ? ', and your dev wallet tops up the ones that are short first' : ''}`
+              : 'Every buy has a 5% price floor. Charts show one buy from your dev wallet'}
+          </p>
         </>
+      )}
+      {done && (
+        <div className="note" style={{ marginTop: 12 }}>
+          Bought with the other wallets. {done.failed.join(', ')} didn't go through (the price moved), and their HYPE stays in them.{' '}
+          <button type="button" className="link-btn" onClick={() => onBought(done.id)}>Open ${t.symbol}</button>
+        </div>
       )}
       {err && <div className="error" style={{ marginTop: 12 }}>{err}</div>}
       <div style={{ marginTop: 16, display: 'grid', gap: 8 }}>

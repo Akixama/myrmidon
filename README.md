@@ -25,6 +25,7 @@ Live at **https://myrimdon.com**. A website (and later a Telegram bot) for launc
 
 - **Tokens** lists the coins on every Elysium launchpad (Montra, ElysPump, Kleos, PerpMe, Pangea, Ascend, Volta, BOXA and others), newest first or by market cap, with a launchpad filter and search. Each coin has its own page: market-cap chart (1h, 24h, 7d, all), price, volume, holders, recent trades and top holders with their profit. The data comes from Agora's public API (`api.agoradex.app`), called straight from the browser (`web/src/engine/agora.ts`).
 - **Buy with up to 10 wallets**: pick any of your saved wallets (the dev wallet and up to nine others), the same amount for each or each its own. Myrimdon finds every HYPE pool for the coin on the v4 pool manager, prices the buy on the three deepest, and uses the one that gives the most tokens and would go through. All the buys are one transaction from the dev wallet, so each wallet gets its own tokens and charts show one buy. Every buy has a 5% price floor, and the 2% kit fee applies as on launches. Your connected wallet pays what the dev wallet is missing, in one approval.
+- **Separate buys** (the other choice in the buy panel): each wallet sends its own buy with its own HYPE, so charts show each wallet as a buyer. The dev wallet first tops up only the wallets that are short (buy plus gas) and pays the kit fee, in one transaction; then every wallet's buy goes out at once. Every floor uses the worst rate in the quote, since the buys can land in any order. A buy that misses keeps its HYPE in that wallet, and the panel names it. The panel asks you to post which wallets are your team's and has a "Copy addresses" button for that.
 - A bought coin shows up under Launches ("bought here"), with Sell, Collect and Take profit working as for a launch.
 - Coins with no HYPE pool on the v4 pool manager (some trade only against another token) show a link to Agora instead.
 
@@ -78,7 +79,7 @@ Hosting: `render.yaml` works as a Render Blueprint (free plan) with `/health` fo
   1. `npx hardhat node --port 8547`
   2. `npx tsx scripts/fork-test.ts`
 - `web/verify.mjs`: the website's wallet selection, percentage and upload checks.
-- `web/buy-fork.mjs`: buying a live coin with three wallets in one transaction, selling from one, and buying again, on a local fork:
+- `web/buy-fork.mjs`: buying a live coin with three wallets (one transaction, or `MODE=separate` for separate buys), selling from one, and buying again, on a local fork:
   1. `FORK_RPC_URL=https://rpc.elysium.kinetiq.xyz npx hardhat node --port 8547`
   2. `cd web && TOKENS=<coin address> node buy-fork.mjs` (with `LIVE=1 RPC=https://rpc.elysium.kinetiq.xyz` it only prices against mainnet, no money moves)
 - Clicking through the app on the fork: put `VITE_RPC_URLS=http://127.0.0.1:8547` and a throwaway `VITE_TEST_KEY` in `web/.env.fork` (git-ignored), fund that key on the fork, then `npm run dev -- --mode fork`. The key stands in for MetaMask in development only (`web/src/devWallet.ts`).

@@ -628,7 +628,7 @@ export class Engine {
    * Prices buying `token` with each chosen wallet in one transaction from the active dev wallet.
    * Every wallet receives its own tokens; the dev wallet pays all of it. Charts show one buy.
    */
-  async previewBuy(info: BuyInfo, picks: { address: Address; amount: bigint }[]): Promise<BuyPreview> {
+  async previewBuy(info: BuyInfo, picks: { address: Address; amount: bigint }[], mode: BuyMode = 'bundle'): Promise<BuyPreview> {
     if (!picks.length) throw new Error('Choose at least one wallet');
     if (picks.length > MAX_BUY_WALLETS) throw new Error(`Buy with ${MAX_BUY_WALLETS} wallets at most`);
     if (new Set(picks.map((p) => p.address.toLowerCase())).size !== picks.length) throw new Error('Each wallet can only be picked once');
@@ -676,10 +676,38 @@ export class Engine {
       client.estimateFeesPerGas(),
       client.readContract({ address: token, abi: erc20, functionName: 'totalSupply' }),
     ]);
-    const gasUnits = (est * 13n) / 10n + 50_000n;
     const maxFee = fees.maxFeePerGas ?? 0n;
-    const gasCost = gasUnits * maxFee;
-    const devNeeded = spend + fee + gasCost;
+    let gasUnits = (est * 13n) / 10n + 50_000n;
+    let gasCost = gasUnits * maxFee;
+    let devNeeded = spend + fee + gasCost;
+    let walletShort = picks.map(() => 0n);
+    let buyGas = SEPARATE_BUY_GAS;
+    if (mode === 'separate') {
+      // Each wallet sends its own buy and pays its own gas. The dev wallet first tops up only
+      // the wallets that are short, and pays the kit fee, in one transaction.
+      const own = picks[0]!;
+      const one = await client
+        .estimateGas({ account: own.address, to: best.pool.router, value: own.amount, data: encodeWalletBuy(token, best.pool, own.amount, 0n, own.address, deadlineIn(300)), stateOverride: [{ address: own.address, balance: BIG }] })
+        .catch(() => null);
+      buyGas = one ? (one * 13n) / 10n + 40_000n : SEPARATE_BUY_GAS;
+      // The buys can land in any order, and a later one gets a little less, so every floor
+      // uses the worst rate in the quote.
+      const scale = 10n ** 18n;
+      const worst = picks.reduce<bigint | null>((m, p, i) => { const r = (best!.outs[i]! * scale) / p.amount; return m === null || r < m ? r : m; }, null) ?? 0n;
+      minOuts = picks.map((p) => minus((p.amount * worst) / scale, SLIPPAGE_BPS));
+      const sepMax = separateMaxFee(fees);
+      const bals = await Promise.all(picks.map((p) => this.balance(p.address)));
+      walletShort = picks.map((p, i) => {
+        if (p.address.toLowerCase() === dev.toLowerCase()) return 0n;
+        const need = p.amount + buyGas * sepMax;
+        return need > bals[i]! ? need - bals[i]! : 0n;
+      });
+      const funding = walletShort.some((x) => x > 0n) || fee > 0n;
+      gasUnits = funding ? 60_000n + 40_000n * BigInt(picks.length) : 0n;
+      gasCost = gasUnits * maxFee + BigInt(picks.length) * buyGas * sepMax;
+      const devPick = picks.find((p) => p.address.toLowerCase() === dev.toLowerCase());
+      devNeeded = fee + walletShort.reduce((a, b) => a + b, 0n) + gasUnits * maxFee + (devPick ? devPick.amount + buyGas * sepMax : 0n);
+    }
     const labels = new Map(this.vault.data.wallets.map((w) => [w.address.toLowerCase(), w.address.toLowerCase() === dev.toLowerCase() ? 'Dev wallet' : w.label]));
     return {
       info: { ...info, token },
@@ -693,11 +721,17 @@ export class Engine {
       balance,
       enough: balance >= devNeeded,
       dev,
+      mode,
+      walletShort,
+      buyGas,
     };
   }
 
-  /** Sends a priced buy. The coin then shows with your launches, ready to sell or take profit. */
-  async buy(p: BuyPreview, onSent?: (hash: Hex) => void): Promise<StoredLaunch> {
+  /**
+   * Sends a priced buy. The coin then shows with your launches, ready to sell or take profit.
+   * `failed` names the wallets whose separate buy did not go through (their HYPE stays in them).
+   */
+  async buy(p: BuyPreview, onSent?: (hash: Hex) => void): Promise<{ launch: StoredLaunch; failed: string[] }> {
     return this.exclusive(async () => {
       const dev = this.dev;
       if (dev.address !== p.dev) throw new Error('The dev wallet changed since this preview. Preview again');
@@ -710,11 +744,62 @@ export class Engine {
         const account = privateKeyToAccount(key);
         return { address: account.address, key, sig: await signController(account, dev.address, elysium.id) };
       }));
-      const calls = buyCalls(p.info.token, p.pool, p.wallets, p.wallets.map((w) => w.minOut), p.fee, false);
-      const hash = await sendAsKit(dev, encodeExecute(calls), [], { gas: p.gasUnits });
-      onSent?.(hash);
-      const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
-      if (r.status !== 'success') throw new Error('The buy did not go through. The price moved more than 5%, and nothing was bought');
+      let hash: Hex;
+      let block: bigint;
+      const failed: string[] = [];
+      let separate: { hashes: (Hex | null)[]; blocks: (string | null)[] } | null = null;
+      if (p.mode === 'separate') {
+        // 1. Top up the wallets that are short and pay the kit fee, in one transaction.
+        const funding: { target: Address; value: bigint; data: Hex }[] = p.wallets.map((w, i) => ({ target: w.address, value: p.walletShort[i] ?? 0n, data: '0x' as Hex })).filter((c) => c.value > 0n);
+        if (p.fee > 0n && FEE_WALLET) funding.push({ target: FEE_WALLET, value: p.fee, data: '0x' });
+        if (funding.length) {
+          const fh = await sendAsKit(dev, encodeExecute(funding));
+          const fr = await client.waitForTransactionReceipt({ hash: fh, timeout: 120_000 });
+          if (fr.status !== 'success') throw new Error('Could not top up the wallets. Nothing was bought');
+        }
+        // 2. Every wallet signs its own buy; all of them go out at once.
+        const fees = await client.estimateFeesPerGas();
+        const maxFeePerGas = separateMaxFee(fees);
+        const maxPriorityFeePerGas = (fees.maxPriorityFeePerGas ?? 0n) * 2n + 1n;
+        const raws = await Promise.all(p.wallets.map(async (w) => {
+          const key = keys.get(w.address.toLowerCase());
+          if (!key) throw new Error(`${w.label} is no longer saved here`);
+          const account = privateKeyToAccount(key);
+          const nonce = await client.getTransactionCount({ address: account.address, blockTag: 'pending' });
+          return account.signTransaction({
+            chainId: elysium.id,
+            type: 'eip1559',
+            to: p.pool.router,
+            value: w.amount,
+            data: encodeWalletBuy(p.info.token, p.pool, w.amount, w.minOut, account.address, deadlineIn(300)),
+            nonce,
+            gas: p.buyGas,
+            maxFeePerGas,
+            maxPriorityFeePerGas,
+          });
+        }));
+        // A send error can mean the RPC lost its reply after taking the transaction: keep its hash and wait for it.
+        const hashes = await Promise.all(raws.map((raw) => client.sendRawTransaction({ serializedTransaction: raw }).catch(() => keccak256(raw))));
+        onSent?.(hashes[0]!);
+        const receipts = await Promise.all(hashes.map((h) => client.waitForTransactionReceipt({ hash: h, timeout: 120_000 }).then((r) => (r.status === 'success' ? r : null), () => null)));
+        receipts.forEach((r, i) => { if (!r) failed.push(p.wallets[i]!.label); });
+        const first = receipts.findIndex((r) => !!r);
+        if (first < 0) throw new Error('No wallet buy went through. The price moved more than 5%. HYPE sent to the wallets stays in them');
+        hash = hashes[first]!;
+        block = receipts[first]!.blockNumber;
+        const byAddress = new Map(p.wallets.map((w, i) => [w.address.toLowerCase(), i]));
+        separate = {
+          hashes: signed.map((s) => { const i = byAddress.get(s.address.toLowerCase())!; return receipts[i] ? hashes[i]! : null; }),
+          blocks: signed.map((s) => { const i = byAddress.get(s.address.toLowerCase())!; return receipts[i] ? receipts[i]!.blockNumber.toString() : null; }),
+        };
+      } else {
+        const calls = buyCalls(p.info.token, p.pool, p.wallets, p.wallets.map((w) => w.minOut), p.fee, false);
+        hash = await sendAsKit(dev, encodeExecute(calls), [], { gas: p.gasUnits });
+        onSent?.(hash);
+        const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
+        if (r.status !== 'success') throw new Error('The buy did not go through. The price moved more than 5%, and nothing was bought');
+        block = r.blockNumber;
+      }
       const devAmount = p.wallets.find((w) => w.address.toLowerCase() === dev.address.toLowerCase())?.amount ?? 0n;
       const existing = this.vault.data.launches.find((l) => l.bought && l.token && getAddress(l.token) === p.info.token && l.dev === dev.address && !l.archived);
       if (existing) {
@@ -722,7 +807,7 @@ export class Engine {
           for (const w of signed) if (!existing.wallets.some((x) => x.address === w.address)) existing.wallets.push(w);
           existing.pool = p.pool;
         });
-        return existing;
+        return { launch: existing, failed };
       }
       const ours = (['montra', 'elyspump', 'kleos', 'perpme', 'pangea'] as const).find((id) => id === p.info.launchpad);
       const record: StoredLaunch = {
@@ -734,11 +819,13 @@ export class Engine {
         venue: p.info.venue,
         token: p.info.token,
         txHash: hash,
-        block: r.blockNumber.toString(),
+        block: block.toString(),
         status: 'live',
         devBuy: devAmount.toString(),
         eachBuy: (others[0]?.amount ?? 0n).toString(),
-        buyMode: 'bundle',
+        buyMode: p.mode,
+        separateBuyHashes: separate?.hashes,
+        separateBuyBlocks: separate?.blocks,
         createdAt: Date.now(),
         wallets: signed,
         dev: dev.address,
@@ -746,7 +833,7 @@ export class Engine {
         pool: p.pool,
       };
       await this.vault.update((v) => v.launches.push(record));
-      return record;
+      return { launch: record, failed };
     });
   }
 
@@ -827,7 +914,15 @@ export interface BuyPreview {
   balance: bigint;
   enough: boolean;
   dev: Address;
+  /** bundle: one transaction from the dev wallet. separate: each wallet sends its own buy. */
+  mode: BuyMode;
+  /** separate: HYPE the dev wallet sends each wallet first (0 when it already has enough) */
+  walletShort: bigint[];
+  /** separate: gas limit of each wallet's own buy */
+  buyGas: bigint;
 }
+
+export type BuyMode = 'bundle' | 'separate';
 
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const balanceOfAbi = parseAbi(['function balanceOf(address) view returns (uint256)']);

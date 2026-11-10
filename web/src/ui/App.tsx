@@ -1004,18 +1004,18 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
                 <div className="mono" style={{ fontSize: 22, lineHeight: '28px' }}>{st ? (st.sellAllQuote === null ? 'No quote' : `≈ ${hype(st.sellAllQuote)} HYPE`) : '…'}</div>
               </div>
             </div>
-            {st && <RankList rows={st.holdings.map((h) => ({ label: h.label, address: h.address, pct: h.pct }))} block={l.buyMode === 'separate' ? undefined : l.block ? blockFmt(l.block) : undefined} />}
+            {st && <RankList rows={st.holdings.map((h) => ({ label: h.label, address: h.address, pct: h.pct }))} block={l.bought || l.buyMode === 'separate' ? undefined : l.block ? blockFmt(l.block) : undefined} />}
             {st && st.sellAllQuote === null && (
               <p className="note" style={{ marginTop: 12 }}>
                 The launchpad pool can't quote a sale right now. If the token moved to another exchange, export the keys and sell there.
               </p>
             )}
             <p className="note" style={{ margin: '16px 0 0' }}>
-              {l.buyMode === 'separate' ? 'Each wallet attempts its own buy after the dev launch. The balances above show what each wallet actually holds.' : 'The dev wallet sends the bundled buys. Each wallet above holds its own tokens; trade charts may show dev as the buyer.'}
+              {l.bought ? 'Bought on the Tokens page. Each wallet above holds its own tokens.' : l.buyMode === 'separate' ? 'Each wallet attempts its own buy after the dev launch. The balances above show what each wallet actually holds.' : 'The dev wallet sends the bundled buys. Each wallet above holds its own tokens; trade charts may show dev as the buyer.'}
             </p>
             {!!l.separateBuyFailed?.length && <div className="error">Separate buys failed for wallet{l.separateBuyFailed.length > 1 ? 's' : ''} {l.separateBuyFailed.join(', ')}. Their HYPE remains in those wallets. Use “Collect tokens & HYPE” to return it to dev.</div>}
             {l.separateBuyErrors?.map((error, i) => error && <p className="note" key={i}>Wallet {i + 1}: {error}</p>)}
-            {bundleHype.some(b => b > 0n) && <div className="bundle-hype-list"><strong>HYPE in bundle wallets</strong>{bundleHype.map((b, i) => b > 0n && <span key={i}>Wallet {i + 1}: <span className="mono">{hype(b)} HYPE</span></span>)}<span>Total: <span className="mono">{hype(bundleHype.reduce((a, b) => a + b, 0n))} HYPE</span></span></div>}
+            {bundleHype.some(b => b > 0n) && <div className="bundle-hype-list"><strong>HYPE in bundle wallets</strong>{bundleHype.map((b, i) => b > 0n && <span key={i}>{pickerWallets[i + 1]?.label ?? `Wallet ${i + 1}`}: <span className="mono">{hype(b)} HYPE</span></span>)}<span>Total: <span className="mono">{hype(bundleHype.reduce((a, b) => a + b, 0n))} HYPE</span></span></div>}
           </section>
 
           <section className="card actions">

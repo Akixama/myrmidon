@@ -1519,3 +1519,5 @@ a.tk-row:hover { background: rgba(239, 233, 222, 0.03); }
   .shell { grid-template-columns: minmax(0, 1fr); }
   .sidebar, .side-nav, .main { min-width: 0; }
 }
+.link-btn { border: 0; padding: 0; background: none; color: var(--clay-ink); font: inherit; cursor: pointer; }
+.link-btn:hover { color: var(--text); }
