@@ -880,6 +880,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
               {l.buyMode === 'separate' ? 'Each wallet attempts its own buy after the dev launch. The balances above show what each wallet actually holds.' : 'The dev wallet sends the bundled buys. Each wallet above holds its own tokens; trade charts may show dev as the buyer.'}
             </p>
             {!!l.separateBuyFailed?.length && <div className="error">Separate buys failed for wallet{l.separateBuyFailed.length > 1 ? 's' : ''} {l.separateBuyFailed.join(', ')}. Their HYPE remains in those wallets. Use “Collect tokens & HYPE” to return it to dev.</div>}
+            {l.separateBuyErrors?.map((error, i) => error && <p className="note" key={i}>Wallet {i + 1}: {error}</p>)}
             {bundleHype.some(b => b > 0n) && <div className="bundle-hype-list"><strong>HYPE in bundle wallets</strong>{bundleHype.map((b, i) => b > 0n && <span key={i}>Wallet {i + 1}: <span className="mono">{hype(b)} HYPE</span></span>)}<span>Total: <span className="mono">{hype(bundleHype.reduce((a, b) => a + b, 0n))} HYPE</span></span></div>}
           </section>
 

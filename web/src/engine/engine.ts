@@ -17,7 +17,7 @@ import {
 } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { launchGas } from '@core/deploy';
-import { deadlineIn, encodeExecute, encodeKitLaunch, encodeSellAll, encodeSweepFor, encodeWalletBuy, kitAbi, kitCode, signController, type LaunchPlan, type SellLeg } from '@core/kit';
+import { deadlineIn, decodeExecute, encodeExecute, encodeKitLaunch, encodeSellAll, encodeSweepFor, encodeWalletBuy, kitAbi, kitCode, signController, type LaunchPlan, type SellLeg } from '@core/kit';
 import { encodeElysPumpLaunch, encodeKleosLaunch, encodePerpMeLaunch, encodePangeaLaunch, encodeLaunch, kleosTermsAbi, KLEOS_LAUNCHPAD, PANGEA_LAUNCHPAD, pangeaAbi, pangeaMetadataUri, minePangeaSalt, launchpadFor, newSalt, type LaunchpadId, type TokenInfo } from '@core/launchpad';
 import { bundleAuthorizations, client, elysium, ensureKitDeployed, sendAsKit, walletFor } from './chain';
 import type { SavedWallet, StoredLaunch, Vault } from './vault';
@@ -232,7 +232,7 @@ export class Engine {
     // ElysPump's direct launch alone used ~1.41M gas in a recent receipt; allow
     // additional room for KitAccount and every bundled swap.
     const gasUnits = d.launchpad !== 'montra' ? 1_900_000n + 180_000n * BigInt(count) : launchGas(count);
-    const walletGas = d.buyMode === 'separate' ? 300_000n * fees.maxFeePerGas! : 0n;
+    const walletGas = d.buyMode === 'separate' ? 600_000n * fees.maxFeePerGas! : 0n;
     const gasCost = gasUnits * fees.maxFeePerGas! + walletGas * BigInt(count);
     return {
       draft: { ...d, wallets: count, walletBuys: amounts },
@@ -310,15 +310,35 @@ export class Engine {
           if (d.buyMode === 'separate') {
             const amounts = d.walletBuys ?? wallets.map(() => d.eachBuy);
             const pool = launchpadFor(d.launchpad).pool;
-            const results = await Promise.allSettled(wallets.map(async (wallet, i) => {
+            const buyOne = async (wallet: typeof wallets[number], i: number): Promise<Hex> => {
               const account = privateKeyToAccount(wallet.key);
-              const hash = await walletFor(account).sendTransaction({ to: pool.router, value: amounts[i]!, data: encodeWalletBuy(token, pool, amounts[i]!, p.minOuts[i]!, account.address, deadlineIn(300)) });
+              const amount = amounts[i]!;
+              // Quote the actual post-launch pool for this wallet, rather than using
+              // the preview of a different, simultaneous bundle transaction.
+              const before = await client.readContract({ address: token, abi: erc20, functionName: 'balanceOf', args: [account.address] });
+              const calls = [
+                { target: pool.router, value: amount, data: encodeWalletBuy(token, pool, amount, 0n, account.address, deadlineIn(300)) },
+                { target: token, value: 0n, data: encodeFunctionData({ abi: erc20, functionName: 'balanceOf', args: [account.address] }) },
+              ];
+              const returns = decodeExecute(await this.simulate(account.address, encodeExecute(calls)));
+              const after = decodeAbiParameters(parseAbiParameters('uint256'), returns[1]!)[0];
+              const quoted = after - before;
+              if (quoted <= 0n) throw new Error('The live pool quoted no tokens for this wallet');
+              const data = encodeWalletBuy(token, pool, amount, minus(quoted, SLIPPAGE_BPS), account.address, deadlineIn(300));
+              const hash = await walletFor(account).sendTransaction({ to: pool.router, value: amount, data });
               const receipt = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
               if (receipt.status !== 'success') throw new Error(`Wallet ${i + 1} buy reverted`);
               return hash;
-            }));
+            };
+            // Each completed buy changes the pool price. Quote the next wallet
+            // against that new state instead of racing all wallets on one quote.
+            const results: PromiseSettledResult<Hex>[] = [];
+            for (let i = 0; i < wallets.length; i++) {
+              try { results.push({ status: 'fulfilled', value: await buyOne(wallets[i]!, i) }); }
+              catch (reason) { results.push({ status: 'rejected', reason }); }
+            }
             const failed = results.flatMap((result, i) => result.status === 'rejected' ? [i + 1] : []);
-            await set({ separateBuyHashes: results.map(result => result.status === 'fulfilled' ? result.value : null), separateBuyFailed: failed });
+            await set({ separateBuyHashes: results.map(result => result.status === 'fulfilled' ? result.value : null), separateBuyFailed: failed, separateBuyErrors: results.map(result => result.status === 'rejected' ? (result.reason?.shortMessage ?? result.reason?.message ?? String(result.reason)).split('\n')[0] : null) });
           }
         }
       } catch (err) {

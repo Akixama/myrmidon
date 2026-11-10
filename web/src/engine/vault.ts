@@ -45,6 +45,7 @@ export interface StoredLaunch {
   buyMode?: 'bundle' | 'separate';
   separateBuyHashes?: (Hex | null)[];
   separateBuyFailed?: number[];
+  separateBuyErrors?: (string | null)[];
   createdAt: number;
   wallets: BundleWallet[];
   dev?: Address; // the dev wallet that launched it (older launches: the first wallet)
