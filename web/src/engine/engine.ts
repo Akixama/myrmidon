@@ -365,6 +365,12 @@ export class Engine {
     return { holdings, totalPct: pctOf(bals.reduce((a, b) => a + b, 0n), supply), sellAllQuote };
   }
 
+  async tokenBalance(l: StoredLaunch, walletIndex: number): Promise<bigint> {
+    if (!l.token || !Number.isInteger(walletIndex) || walletIndex < -1 || walletIndex >= l.wallets.length) throw new Error('Choose a valid wallet');
+    const address = walletIndex === -1 ? l.dev! : l.wallets[walletIndex]!.address;
+    return client.readContract({ address: l.token, abi: erc20, functionName: 'balanceOf', args: [address] });
+  }
+
   /**
    * HYPE the dev wallet would receive from selling `pct`% of the chosen wallets now.
    * @param walletIndices - optional filter: -1 = dev, 0..N-1 = bundle wallets. Omit for all.
@@ -394,6 +400,31 @@ export class Engine {
       const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
       if (r.status !== 'success') throw new Error('The sale did not go through. The price moved or the pool changed, and nothing was sold');
       return { hash, received: (await this.balance(dev.address)) - before + r.gasUsed * r.effectiveGasPrice };
+    });
+  }
+
+  /** Sell a fixed token amount from one wallet. Used by take-profit steps. */
+  async sellExact(l: StoredLaunch, walletIndex: number, amount: bigint, onSent: (hash: Hex) => Promise<void>): Promise<{ hash: Hex; received: bigint }> {
+    return this.exclusive(async () => {
+      if (!l.token || l.status !== 'live' || amount <= 0n) throw new Error('Invalid take-profit sale');
+      if (!Number.isInteger(walletIndex) || walletIndex < -1 || walletIndex >= l.wallets.length) throw new Error('Choose a valid wallet');
+      const dev = this.devFor(l);
+      const holder = walletIndex === -1
+        ? { address: dev.address, sig: '0x' as Hex }
+        : l.wallets[walletIndex]!;
+      const balance = await client.readContract({ address: l.token, abi: erc20, functionName: 'balanceOf', args: [holder.address] });
+      if (balance < amount) throw new Error('This wallet no longer holds enough tokens for the take-profit step');
+      const legs: SellLeg[] = [{ wallet: holder.address, amount, minOut: 0n, sig: holder.sig }];
+      const pool = launchpadFor(l.launchpad ?? 'montra').pool;
+      const quote = num(await this.simulate(dev.address, encodeSellAll(l.token, pool, legs, dev.address, 0n, deadlineIn(600)), walletIndex === -1 ? [] : [holder.address]));
+      if (quote <= 0n) throw new Error('No sale quote is available for this wallet');
+      const auths = walletIndex === -1 ? [] : await bundleAuthorizations([privateKeyToAccount(l.wallets[walletIndex]!.key)]);
+      const before = await this.balance(dev.address);
+      const hash = await sendAsKit(dev, encodeSellAll(l.token, pool, legs, dev.address, minus(quote, SLIPPAGE_BPS), deadlineIn(600)), auths);
+      await onSent(hash);
+      const receipt = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
+      if (receipt.status !== 'success') throw new Error('The sale transaction reverted');
+      return { hash, received: (await this.balance(dev.address)) - before + receipt.gasUsed * receipt.effectiveGasPrice };
     });
   }
 

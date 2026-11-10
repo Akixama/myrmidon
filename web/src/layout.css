@@ -835,6 +835,27 @@ button.table-row:hover {
 .sell-wallet-row .btn { flex: none; padding: 6px 8px; font-size: 12px; }
 .wallet-buy-row { font-size: 13px; }
 .wallet-buy-row .input-suffix { width: min(180px, 50%); }
+.take-profit { margin-top: 24px; padding: 24px; display: grid; gap: 18px; }
+.take-profit h2, .take-profit .note { margin: 0; }
+.take-profit-head, .take-profit-status, .take-profit-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.take-profit-head > div:first-child { display: grid; gap: 6px; }
+.take-profit-status { justify-content: flex-end; flex-wrap: wrap; }
+.take-profit-form { display: grid; grid-template-columns: minmax(150px, 1.4fr) minmax(150px, 1fr) minmax(130px, 0.8fr) auto; gap: 12px; align-items: end; }
+.take-profit-form .btn { height: 40px; }
+.take-profit-list { display: grid; border-top: 1px solid var(--line); }
+.take-profit-row { display: flex; align-items: center; gap: 16px; min-height: 50px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.take-profit-row > span:nth-child(2) { flex: 1; }
+.take-profit-row a { text-decoration: underline; }
+.take-profit-row .btn { padding: 6px 8px; }
+.take-profit-footer { justify-content: flex-start; align-items: flex-start; }
+.take-profit-footer .btn { flex: none; }
+.take-profit-footer .note { max-width: 650px; }
+@media (max-width: 760px) {
+  .take-profit-head, .take-profit-footer { flex-direction: column; align-items: flex-start; }
+  .take-profit-form { grid-template-columns: 1fr 1fr; }
+  .take-profit-form .field:first-child { grid-column: 1 / -1; }
+  .take-profit-row { flex-wrap: wrap; gap: 8px 12px; padding: 10px 0; }
+}
 .keys {
   margin-top: 24px;
   padding: 20px;

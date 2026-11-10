@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { isAddress, parseEther, type Address, type Hex } from 'viem';
 import { addressUrl, connectedAddress, fundFromInjected, hasInjectedWallet, txUrl } from '../engine/chain';
 import { Engine, MAX_DEV_PCT, MAX_WALLET_PCT, MAX_WALLETS, feeFor, type Draft, type LaunchState, type Preview } from '../engine/engine';
-import { Vault, type StoredLaunch } from '../engine/vault';
+import { currentMarketCapUsd } from '../engine/marketCap';
+import { Vault, type StoredLaunch, type TakeProfitOrder } from '../engine/vault';
 import { CopyText, Logo, RankList, blockFmt, hype, short } from './parts';
 
 type Page = { name: 'new' } | { name: 'launches' } | { name: 'launch'; id: string } | { name: 'wallet' };
@@ -666,7 +667,16 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
   const [showKeys, setShowKeys] = useState(false);
   const [sellSelected, setSellSelected] = useState<boolean[]>(() => [false, ...(l?.wallets ?? []).map(() => true)]);
   const [sellPct, setSellPct] = useState<number | null>(null);
-  useEffect(() => { setSellSelected([false, ...(l?.wallets ?? []).map(() => true)]); setSellPct(null); }, [id]);
+  const [orders, setOrders] = useState<TakeProfitOrder[]>(() => engine.vault.data.takeProfits?.filter(o => o.launchId === id) ?? []);
+  const [targetCap, setTargetCap] = useState('');
+  const [stepPct, setStepPct] = useState('25');
+  const [stepWallet, setStepWallet] = useState(() => l?.wallets.length ? '0' : '-1');
+  const [marketCap, setMarketCap] = useState<number | null>(null);
+  const [monitoring, setMonitoring] = useState(false);
+  const [ladderError, setLadderError] = useState('');
+  const stopMonitor = useRef<(() => void) | null>(null);
+  const checking = useRef(false);
+  useEffect(() => { setSellSelected([false, ...(l?.wallets ?? []).map(() => true)]); setSellPct(null); setStepWallet(l?.wallets.length ? '0' : '-1'); }, [id]);
   const alive = useRef(true);
 
   const load = useCallback(() => {
@@ -681,6 +691,97 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
       clearInterval(t);
     };
   }, [load]);
+  useEffect(() => () => { stopMonitor.current?.(); }, [id]);
+
+  const showOrders = () => setOrders([...(engine.vault.data.takeProfits ?? []).filter(o => o.launchId === id)]);
+
+  const addStep = async () => {
+    try {
+      if (monitoring) throw new Error('Pause monitoring before changing steps');
+      if (!l?.token || l.status !== 'live') throw new Error('Open a live launch first');
+      const target = Number(targetCap);
+      const percent = Number(stepPct);
+      const walletIndex = Number(stepWallet);
+      if (!Number.isFinite(target) || target <= 0) throw new Error('Enter a valid target market cap in USD');
+      if (!Number.isInteger(percent) || percent < 1 || percent > 100) throw new Error('Choose 1% to 100%');
+      if (!Number.isInteger(walletIndex) || walletIndex < -1 || walletIndex >= l.wallets.length) throw new Error('Choose a wallet');
+      const now = await currentMarketCapUsd(l.token);
+      setMarketCap(now);
+      if (target <= now) throw new Error('Set a target above the current market cap');
+      const balance = await engine.tokenBalance(l, walletIndex);
+      if (balance <= 0n) throw new Error('This wallet has no tokens to sell');
+      const amount = balance * BigInt(percent) / 100n;
+      if (amount <= 0n) throw new Error('That percentage is too small for this balance');
+      const reserved = (engine.vault.data.takeProfits ?? [])
+        .filter(o => o.launchId === id && o.walletIndex === walletIndex && ['armed', 'sending', 'review'].includes(o.status))
+        .reduce((sum, o) => sum + BigInt(o.tokenAmount), 0n);
+      if (reserved + amount > balance) throw new Error('These steps reserve more tokens than this wallet holds');
+      const order: TakeProfitOrder = { id: crypto.randomUUID(), launchId: id, walletIndex, targetMarketCapUsd: target, percent, tokenAmount: amount.toString(), status: 'armed', createdAt: Date.now() };
+      await engine.vault.update(d => { (d.takeProfits ??= []).push(order); });
+      showOrders();
+      setTargetCap('');
+      setLadderError('');
+    } catch (e) { setLadderError(errText(e)); }
+  };
+
+  const removeStep = async (orderId: string) => {
+    if (monitoring) return;
+    await engine.vault.update(d => { d.takeProfits = (d.takeProfits ?? []).filter(o => o.id !== orderId || o.status === 'sending'); });
+    showOrders();
+  };
+
+  const startMonitoring = () => {
+    if (!('locks' in navigator)) { setLadderError('Monitoring needs a browser with Web Locks, such as recent Chrome or Edge'); return; }
+    setLadderError('');
+    void navigator.locks.request(`myrimdon-take-profit-${id}`, { ifAvailable: true }, async lock => {
+      if (!lock) { setLadderError('This launch is already being monitored in another tab'); return; }
+      try {
+        await engine.vault.refresh();
+        if (!alive.current) return;
+        showOrders();
+        setMonitoring(true);
+        await new Promise<void>(resolve => { stopMonitor.current = resolve; });
+      } finally { stopMonitor.current = null; setMonitoring(false); }
+    }).catch(e => setLadderError(errText(e)));
+  };
+
+  useEffect(() => {
+    if (!monitoring || !l?.token) return;
+    const check = async () => {
+      if (checking.current || busy) return;
+      checking.current = true;
+      try {
+        const cap = await currentMarketCapUsd(l.token!);
+        setMarketCap(cap);
+        setLadderError('');
+        const due = (engine.vault.data.takeProfits ?? [])
+          .filter(o => o.launchId === id && o.status === 'armed' && cap >= o.targetMarketCapUsd)
+          .sort((a, b) => a.targetMarketCapUsd - b.targetMarketCapUsd)[0];
+        if (!due) return;
+        // Recheck immediately before sending; a stale price must never trigger a sale.
+        if (await currentMarketCapUsd(l.token!) < due.targetMarketCapUsd) return;
+        await engine.vault.update(d => { const o = d.takeProfits?.find(x => x.id === due.id); if (o) o.status = 'sending'; });
+        showOrders();
+        try {
+          await engine.sellExact(l, due.walletIndex, BigInt(due.tokenAmount), async hash => {
+            await engine.vault.update(d => { const o = d.takeProfits?.find(x => x.id === due.id); if (o) o.txHash = hash; });
+            showOrders();
+          });
+          await engine.vault.update(d => { const o = d.takeProfits?.find(x => x.id === due.id); if (o) o.status = 'filled'; });
+          onChange();
+          load();
+        } catch (e) {
+          await engine.vault.update(d => { const o = d.takeProfits?.find(x => x.id === due.id); if (o) { o.status = o.txHash ? 'review' : 'failed'; o.error = errText(e); } });
+          setLadderError(errText(e));
+        }
+        showOrders();
+      } catch (e) { setLadderError(errText(e)); }
+      finally { checking.current = false; }
+    };
+    void check();
+    const timer = setInterval(() => void check(), 15_000);
+    return () => clearInterval(timer);
+  }, [monitoring, busy, engine, id, l, load, onChange]);
 
   if (!l) return null;
 
@@ -743,7 +844,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
       {l.status === 'pending' && <div className="card empty"><p className="note">Waiting for the launch transaction. If you closed the tab while it was sending, check the transaction link.</p></div>}
       {l.status === 'failed' && <div className="card empty"><p className="note">{l.buyMode === 'separate' ? 'The launch did not go through. Any HYPE already funded to bundle wallets remains there. Export their keys from Wallets to recover it.' : 'The launch did not go through. Your HYPE was not spent beyond gas.'}</p></div>}
       {l.status === 'live' && (
-        <div className="detail-grid">
+        <><div className="detail-grid">
           <section className="card holdings">
             <div className="holdings-head">
               <div>
@@ -774,20 +875,20 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
               {pickerWallets.map((w, i) => (
                 <div className="sell-wallet-row" key={w.address}>
                   <label className="sell-wallet-check">
-                    <input type="checkbox" disabled={!!busy} checked={sellSelected[i] ?? false} onChange={() => { setSellSelected(s => s.map((v, j) => j === i ? !v : v)); setSellPct(null); }} />
+                    <input type="checkbox" disabled={!!busy || monitoring} checked={sellSelected[i] ?? false} onChange={() => { setSellSelected(s => s.map((v, j) => j === i ? !v : v)); setSellPct(null); }} />
                     <span>{w.label}</span>
                   </label>
-                  <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => { setSellSelected(pickerWallets.map((_, j) => j === i)); setSellPct(null); }}>Only this</button>
+                  <button type="button" className="btn btn-ghost" disabled={!!busy || monitoring} onClick={() => { setSellSelected(pickerWallets.map((_, j) => j === i)); setSellPct(null); }}>Only this</button>
                 </div>
               ))}
             </div>
             <p className="note">Sell {sellSelected.filter(Boolean).length} selected wallet{sellSelected.filter(Boolean).length === 1 ? '' : 's'}:</p>
             <div className="sell-row">
-              {[25, 50, 100].map((p) => <button key={p} className={`btn ${sellPct === p ? 'btn-clay' : 'btn-secondary'}`} disabled={!!busy || !sellSelected.some(Boolean)} onClick={() => { setSellPct(p); setMsg(null); }}>{p}%</button>)}
+              {[25, 50, 100].map((p) => <button key={p} className={`btn ${sellPct === p ? 'btn-clay' : 'btn-secondary'}`} disabled={!!busy || monitoring || !sellSelected.some(Boolean)} onClick={() => { setSellPct(p); setMsg(null); }}>{p}%</button>)}
             </div>
-            {sellPct !== null && <button className="btn btn-danger" disabled={!!busy || !sellSelected.some(Boolean)} onClick={() => void confirmSell()}>{busy?.startsWith('sell') ? 'Selling…' : `Confirm: sell ${sellPct}% of selected`}</button>}
+            {sellPct !== null && <button className="btn btn-danger" disabled={!!busy || monitoring || !sellSelected.some(Boolean)} onClick={() => void confirmSell()}>{busy?.startsWith('sell') ? 'Selling…' : `Confirm: sell ${sellPct}% of selected`}</button>}
             <hr className="hairline" />
-            <button className="btn btn-secondary" disabled={!!busy} onClick={() => void act('collect', async () => ({ text: "Moved every bundle wallet's tokens to your dev wallet", hash: await engine.collect(l) }))}>
+            <button className="btn btn-secondary" disabled={!!busy || monitoring} onClick={() => void act('collect', async () => ({ text: "Moved every bundle wallet's tokens to your dev wallet", hash: await engine.collect(l) }))}>
               <ArrowDownToLine size={16} strokeWidth={1.5} /> {busy === 'collect' ? 'Collecting…' : 'Collect to dev wallet'}
             </button>
             <button className="btn btn-ghost" style={{ justifyContent: 'flex-start' }} onClick={() => setShowKeys((v) => !v)}>
@@ -803,6 +904,52 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
             )}
           </section>
         </div>
+        <section className="card take-profit">
+          <div className="take-profit-head">
+            <div>
+              <h2>Take profit</h2>
+              <p className="note">Sell a set share from one wallet when the token reaches your target market cap.</p>
+            </div>
+            <div className="take-profit-status">
+              <span className={monitoring ? 'status status-live' : 'status status-pending'}>{monitoring ? 'Monitoring' : 'Paused'}</span>
+              {marketCap !== null && <span className="mono secondary">Now ${Math.round(marketCap).toLocaleString()}</span>}
+            </div>
+          </div>
+          <div className="take-profit-form">
+            <label className="field"><span>Wallet to sell</span>
+              <select className="input" value={stepWallet} onChange={e => setStepWallet(e.target.value)}>
+                {pickerWallets.map(w => <option key={w.idx} value={w.idx}>{w.label} · {short(w.address)}</option>)}
+              </select>
+            </label>
+            <label className="field"><span>Target market cap (USD)</span><input className="input" type="number" min="1" step="1" placeholder="10000" value={targetCap} onChange={e => setTargetCap(e.target.value)} /></label>
+            <label className="field"><span>Share of this wallet</span>
+              <select className="input" value={stepPct} onChange={e => setStepPct(e.target.value)}>
+                {[10, 25, 50, 75, 100].map(p => <option key={p} value={p}>{p}%</option>)}
+              </select>
+            </label>
+            <button className="btn btn-secondary" disabled={!st || monitoring} onClick={() => void addStep()}>Add step</button>
+          </div>
+          {orders.length > 0 && <div className="take-profit-list">
+            {orders.slice().sort((a, b) => a.targetMarketCapUsd - b.targetMarketCapUsd).map(o => (
+              <div className="take-profit-row" key={o.id}>
+                <span className="mono">${o.targetMarketCapUsd.toLocaleString()}</span>
+                <span>{o.percent}% · {pickerWallets.find(w => w.idx === o.walletIndex)?.label ?? 'Wallet'}</span>
+                <span className={`status status-${o.status === 'filled' ? 'live' : o.status === 'armed' ? 'pending' : 'failed'}`}>{o.status === 'review' ? 'Check transaction' : o.status === 'sending' ? 'Sending…' : o.status}</span>
+                {o.error && <span className="secondary" title={o.error}>Sale failed</span>}
+                {o.txHash && <a href={txUrl(o.txHash)} target="_blank" rel="noreferrer">View tx</a>}
+                {o.status !== 'sending' && <button className="btn btn-ghost" disabled={monitoring} onClick={() => void removeStep(o.id)}>{o.status === 'armed' ? 'Remove' : 'Clear'}</button>}
+              </div>
+            ))}
+          </div>}
+          {orders.some(o => o.status === 'review') && <p className="note">A sale may have been sent before this page closed. Check its transaction and wallet balance before clearing that step.</p>}
+          <div className="take-profit-footer">
+            {monitoring
+              ? <button className="btn btn-secondary" onClick={() => { stopMonitor.current?.(); setMonitoring(false); }}>Pause monitoring</button>
+              : <button className="btn btn-clay" disabled={!orders.some(o => o.status === 'armed')} onClick={startMonitoring}>Start monitoring</button>}
+            <p className="note">Keep this page open and the wallet unlocked. Closing it pauses all steps. Each step saves a fixed token amount when added. A target triggers a sale attempt, not a guaranteed price; 5% slippage protection applies. No tokens leave the chosen wallet until a sale executes. <a href={`https://www.agoradex.app/token/${l.token}`} target="_blank" rel="noreferrer">Agora offers offline limit orders</a>.</p>
+          </div>
+          {ladderError && <div className="error">{ladderError}</div>}
+        </section></>
       )}
 
       {showKeys && (

@@ -8,6 +8,19 @@ const addr = (key: Hex) => privateKeyToAddress(key);
 
 export type LaunchStatus = 'pending' | 'live' | 'failed';
 
+export interface TakeProfitOrder {
+  id: string;
+  launchId: string;
+  walletIndex: number; // -1 = creator; otherwise bundle wallet index
+  targetMarketCapUsd: number;
+  percent: number; // share of the wallet's balance when the order was made
+  tokenAmount: string;
+  status: 'armed' | 'sending' | 'filled' | 'review' | 'failed';
+  createdAt: number;
+  txHash?: Hex;
+  error?: string;
+}
+
 export interface BundleWallet {
   address: Address;
   key: Hex;
@@ -49,10 +62,14 @@ export interface VaultData {
   dev: Hex; // key of the active dev wallet
   wallets: SavedWallet[];
   launches: StoredLaunch[];
+  takeProfits?: TakeProfitOrder[];
 }
 
 /** Fills in fields that older vaults don't have. */
 function migrate(d: VaultData, devAddress: (key: Hex) => Address): VaultData {
+  d.takeProfits ??= [];
+  // A reload during submission must never silently repeat a sale.
+  for (const order of d.takeProfits) if (order.status === 'sending') order.status = 'review';
   if (!d.wallets) d.wallets = [{ address: devAddress(d.dev), key: d.dev, label: 'Wallet 1', imported: false, createdAt: Date.now() }];
   for (const l of d.launches) l.dev ??= d.wallets[0]!.address;
   for (const w of d.wallets) if (w.label === 'Dev wallet') w.label = 'Wallet 1';
@@ -138,6 +155,16 @@ export class Vault {
 
   async save(): Promise<void> {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(await seal(this.data, this.key, this.salt)));
+  }
+
+  /** Refresh encrypted data before taking over monitoring from another tab. */
+  async refresh(): Promise<void> {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) throw new Error('Wallet storage is missing');
+    const sealed = JSON.parse(raw) as Sealed;
+    if (sealed.salt !== b64(this.salt)) throw new Error('Wallet storage changed. Lock and unlock again');
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(sealed.iv) as BufferSource }, this.key, unb64(sealed.data) as BufferSource);
+    this.data = migrate(JSON.parse(new TextDecoder().decode(plain)) as VaultData, addr);
   }
 
   async update(fn: (d: VaultData) => void): Promise<void> {
