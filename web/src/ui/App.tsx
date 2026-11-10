@@ -551,7 +551,7 @@ function NewLaunch({ engine, balance, onLaunched, goWallet }: { engine: Engine; 
                 </button>
               ) : (
                 <>
-                  <div className="error">Not enough HYPE. Add {hype(preview.spend + preview.fee + preview.gasCost - preview.balance)} more to your dev wallet</div>
+                  <div className="error">Not enough HYPE. Add {hype(preview.devNeeded - preview.balance)} more to your dev wallet</div>
                   <button className="btn btn-secondary" onClick={goWallet}>
                     Fund wallet
                   </button>
@@ -602,15 +602,25 @@ function PreviewBody({ p, dev }: { p: Preview; dev: Address }) {
         <div><dt>Trading fee</dt><dd>{d.launchpad === 'montra' ? `${MONTRA_FEE_TIERS.find((tier) => tier.category === d.montraCategory)?.pct ?? 1}% buy and sell` : d.launchpad === 'perpme' ? '1% pool fee · no tax' : d.launchpad === 'pangea' ? '1% hook fee' : `${d.buyFeeBps / 100}% buy · ${d.sellFeeBps / 100}% sell`}</dd></div>
         <div><dt>Dev buy</dt><dd className="mono">{hype(d.devBuy)} HYPE</dd></div>
         {d.walletBuys?.map((amount, i) => <div key={i}><dt>Wallet {i + 1} buy</dt><dd className="mono">{hype(amount)} HYPE</dd></div>)}
-        <div><dt>Buys</dt><dd className="mono">{hype(p.spend)} HYPE</dd></div>
+        <div><dt>{d.buyMode === 'separate' ? 'Buys, all wallets' : 'Buys'}</dt><dd className="mono">{hype(p.spend)} HYPE</dd></div>
         {p.fee > 0n && (<div><dt>Myrimdon fee</dt><dd className="mono">{hype(p.fee)} HYPE</dd></div>)}
         <div><dt>Gas, at most</dt><dd className="mono">{hype(p.gasCost)} HYPE</dd></div>
-        <div className="costs-total"><dt>Total</dt><dd className="mono">{hype(p.spend + p.fee + p.gasCost)} HYPE</dd></div>
+        {d.buyMode === 'separate' && (() => {
+          const topUps = p.walletShort.reduce((a, b) => a + b, 0n);
+          const short = p.walletShort.filter((x) => x > 0n).length;
+          return (
+            <div>
+              <dt>Top-ups for team wallets</dt>
+              <dd className="mono">{topUps === 0n ? 'None needed' : `${hype(topUps)} HYPE · ${short} wallet${short === 1 ? '' : 's'}`}</dd>
+            </div>
+          );
+        })()}
+        <div className="costs-total"><dt>Paid from dev wallet</dt><dd className="mono">{hype(p.devNeeded)} HYPE</dd></div>
         <div><dt>Dev wallet balance</dt><dd className="mono">{hype(p.balance)} HYPE</dd></div>
       </dl>
       <p className="note" style={{ marginTop: 12 }}>
         Simulated at blk {blockFmt(p.block)}. Token address {short(p.token)}. {d.launchpad === 'pangea' ? 'Bundle buys accept at least 95% of the simulated tokens; Pangea sets the dev buy in its launch.' : 'Minimum tokens received: 95% of the simulated amount.'}
-        {d.buyMode === 'separate' ? 'Wallet shares are estimates from a same-transaction simulation. Separate buys happen after launch, so price and shares can change; buys can fail. Each wallet sends its own transaction.' : 'All buys execute through your dev wallet — tokens go to each bundle wallet directly.'}
+        {d.buyMode === 'separate' ? ' Each wallet pays for its own buy from its own HYPE. The dev wallet only tops up a wallet that is short. Shares are estimates, because separate buys land just after the launch.' : ' All buys execute through your dev wallet, and tokens go to each bundle wallet directly.'}
       </p>
     </>
   );

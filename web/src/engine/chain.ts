@@ -66,8 +66,11 @@ export async function bundleAuthorizations(accounts: PrivateKeyAccount[]): Promi
 
 /** Sends `data` from the dev wallet to itself, so it runs KitAccount code (EIP-7702). */
 export interface FeeOverride {
-  maxFeePerGas: bigint;
-  maxPriorityFeePerGas: bigint;
+  maxFeePerGas?: bigint;
+  maxPriorityFeePerGas?: bigint;
+  // A fixed gas limit skips the node's gas estimate. That estimate sets aside a large
+  // gas allowance from the balance first, so a wallet holding just enough would fail it.
+  gas?: bigint;
 }
 
 export async function sendAsKit(dev: PrivateKeyAccount, data: Hex, extra: SignedAuthorization[] = [], fees?: FeeOverride): Promise<Hex> {

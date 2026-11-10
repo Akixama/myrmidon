@@ -63,7 +63,10 @@ export interface Preview {
   enough: boolean;
   bundle: { account: PrivateKeyAccount; key: Hex }[];
   minOuts: bigint[];
-  walletGas: bigint;
+  walletGas: bigint; // gas each separate-buy wallet keeps for its own buy
+  devNeeded: bigint; // everything the dev wallet itself pays for this launch
+  walletShort: bigint[]; // separate mode: what the dev wallet tops up per wallet (0 when self-funded)
+  launchGasUnits: bigint; // fixed gas limit for the launch transaction
   launchData: Hex;
 }
 
@@ -84,6 +87,12 @@ export const pctOf = (x: bigint, supply: bigint) => (supply === 0n ? 0 : Number(
 const num = (h: Hex) => decodeAbiParameters(parseAbiParameters('uint256'), h)[0] as bigint;
 const minus = (x: bigint, bps: number) => (x * BigInt(10_000 - bps)) / 10_000n;
 export const feeFor = (spend: bigint) => (FEE_WALLET ? (spend * FEE_BPS) / 10_000n : 0n);
+
+// Gas for one separate wallet buy, and the fee cap it is signed with. The launch and the
+// preview both use these, so the preview's top-up figure matches what the launch sends.
+const SEPARATE_BUY_GAS = 450_000n;
+const separateMaxFee = (fees: { maxFeePerGas?: bigint; maxPriorityFeePerGas?: bigint }) =>
+  fees.maxFeePerGas! * 3n + ((fees.maxPriorityFeePerGas ?? 0n) * 4n + 2n);
 
 export class Engine {
   private busy = false;
@@ -239,8 +248,18 @@ export class Engine {
     // ElysPump's direct launch alone used ~1.41M gas in a recent receipt; allow
     // additional room for KitAccount and every bundled swap.
     const gasUnits = d.launchpad !== 'montra' ? 1_900_000n + 180_000n * BigInt(count) : launchGas(count);
-    const walletGas = d.buyMode === 'separate' ? 1_500_000n * fees.maxFeePerGas! : 0n;
-    const gasCost = gasUnits * fees.maxFeePerGas! + walletGas * BigInt(count);
+    // Separate buys: each wallet pays its own buy and gas. The dev wallet only tops up a
+    // wallet that is short, so a teammate who funded their own wallet costs the dev nothing.
+    const separate = d.buyMode === 'separate';
+    const walletGas = separate ? SEPARATE_BUY_GAS * separateMaxFee(fees) : 0n;
+    const walletBalances = separate ? await Promise.all(bundle.map((b) => this.balance(b.account.address))) : [];
+    const walletShort = separate ? amounts.map((a, i) => { const need = a + walletGas - walletBalances[i]!; return need > 0n ? need : 0n; }) : [];
+    const topUps = walletShort.reduce((a, b) => a + b, 0n);
+    // Dev-paid gas: the launch, plus the one top-up transaction when any wallet is short.
+    // Separate launches are signed with a higher fee cap so they land ahead of the buys.
+    const launchFeeCap = separate ? separateMaxFee(fees) : fees.maxFeePerGas!;
+    const gasCost = gasUnits * launchFeeCap + (topUps > 0n ? 300_000n * fees.maxFeePerGas! : 0n);
+    const devNeeded = separate ? d.devBuy + fee + gasCost + topUps : spend + fee + gasCost;
     return {
       draft: { ...d, wallets: count, walletBuys: amounts },
       dev: dev.address,
@@ -253,7 +272,10 @@ export class Engine {
       fee,
       gasCost,
       balance,
-      enough: balance >= spend + fee + gasCost,
+      devNeeded,
+      walletShort,
+      launchGasUnits: gasUnits,
+      enough: balance >= devNeeded,
       bundle,
       minOuts: bals.slice(1).map((b) => minus(b, SLIPPAGE_BPS)),
       walletGas,
@@ -297,7 +319,7 @@ export class Engine {
         // react to the launch before it is already in a block.
         const amounts = d.walletBuys ?? wallets.map(() => d.eachBuy);
         const pool = launchpadFor(d.launchpad).pool;
-        let launchFees: FeeOverride | undefined;
+        let launchFees: FeeOverride = { gas: p.launchGasUnits };
         let presigned: Hex[] = [];
         if (d.buyMode === 'separate') {
           const fees = await client.estimateFeesPerGas();
@@ -305,9 +327,9 @@ export class Engine {
           // The launch pays the higher tip so it is ordered ahead of the buys behind it.
           const launchTip = tip * 4n + 2n;
           const buyTip = tip * 2n + 1n;
-          const maxFee = fees.maxFeePerGas! * 3n + launchTip;
-          launchFees = { maxFeePerGas: maxFee, maxPriorityFeePerGas: launchTip };
-          const buyGas = 450_000n;
+          const maxFee = separateMaxFee(fees);
+          launchFees = { maxFeePerGas: maxFee, maxPriorityFeePerGas: launchTip, gas: p.launchGasUnits };
+          const buyGas = SEPARATE_BUY_GAS;
           // The preview priced each buy in launch order. If two buys swap places, the later
           // one gets a little less, so every floor uses the worst rate seen in the preview.
           const scale = 10n ** 18n;
