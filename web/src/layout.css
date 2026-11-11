@@ -1741,3 +1741,4 @@ button.account-chip:hover { border-color: rgba(239, 233, 222, 0.16); }
 }
 .page-narrow { max-width: 824px; margin-left: auto; margin-right: auto; }
 .page-narrow .wallet-one { max-width: none; }
+@media (max-width: 720px) { .wallet-one .wallet-row { grid-template-columns: minmax(0, 1fr) 64px auto; padding-right: 4px; } .wallet-one .wallet-row .btn { padding: 0 8px; } }
