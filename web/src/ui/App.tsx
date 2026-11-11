@@ -1322,8 +1322,7 @@ function StartOver({ engine, onChange }: { engine: Engine; onChange: () => void 
   };
 
   return (
-    <section className="card start-over">
-      <h2>Start over</h2>
+    <section className="start-over">
 
       {oldCount > 0 && (
         <div className="start-over-row">
@@ -1425,147 +1424,144 @@ function WalletPage({ engine, balance, onChange }: { engine: Engine; balance: bi
       return { text: added ? `Imported ${added} wallet${added === 1 ? '' : 's'}` : 'Those wallets are already here' };
     });
 
+  const [mode, setMode] = useState<'fund' | 'withdraw'>('fund');
+  const [editTo, setEditTo] = useState(false);
+  const canSend = mode === 'fund' ? hasInjectedWallet() && amountOk(fund) : isAddress(to) && (amt === '' || amountOk(amt));
+  const send = () =>
+    mode === 'fund'
+      ? run('fund', async () => ({ text: `Sent ${fund} HYPE to the launch wallet`, hash: await fundFromInjected(dev, parseEther(fund)) }))
+      : run('withdraw', async () => ({ text: 'Sent', hash: await engine.withdraw(to as Address, amt === '' ? 'max' : parseEther(amt)) }));
+  const toYou = to.toLowerCase() === engine.payout.toLowerCase();
+
   return (
-    <div className="page">
-      <PageHead title="Wallet" sub="The dev wallet launches, buys and receives every sale" />
-      <div className="wallet-grid">
-        <section className="card wallet-main">
-          <div className="secondary" style={{ fontSize: 13 }}>Launch wallet balance</div>
-          <div className="mono" style={{ fontSize: 32, lineHeight: '36px' }}>
-            {balance === null ? '…' : hype(balance)} <span className="muted" style={{ fontSize: 18 }}>HYPE</span>
+    <div className="page page-narrow">
+      <PageHead title="Wallet" sub="Your launch wallet and every wallet saved here" />
+      <section className="card wallet-one">
+        <div className="w-hero">
+          <div>
+            <div className="w-label secondary">Launch wallet <CopyText text={dev} /></div>
+            <div className="w-balance mono">{balance === null ? '…' : hype(balance)} <span className="muted">HYPE</span></div>
           </div>
-          <div className="addr-box">
-            <span className="mono" style={{ wordBreak: 'break-all' }}>{dev}</span>
-            <CopyText text={dev} label="Copy" />
+          <div className="w-tabs" role="tablist" aria-label="Move HYPE">
+            <button role="tab" aria-selected={mode === 'fund'} className={mode === 'fund' ? 'on' : ''} onClick={() => setMode('fund')}><ArrowDownToLine size={16} strokeWidth={1.5} /> Top up</button>
+            <button role="tab" aria-selected={mode === 'withdraw'} className={mode === 'withdraw' ? 'on' : ''} onClick={() => setMode('withdraw')}><ArrowUpRight size={16} strokeWidth={1.5} /> Withdraw</button>
           </div>
-          <p className="note">Myrimdon's launch wallet sends your launches. You don't need to fund it: each launch takes what it needs from your connected wallet, and every sale pays your connected wallet.</p>
-          <div className="inline-form">
-            <span className="input-suffix" style={{ flex: 1 }}>
-              <input className="input mono" inputMode="decimal" value={fund} onChange={(e) => setFund(e.target.value)} />
-              <em>HYPE</em>
-            </span>
-            <button className="btn btn-primary" style={{ height: 40 }} disabled={!hasInjectedWallet() || !amountOk(fund) || !!busy} onClick={() => void run('fund', async () => ({ text: `Sent ${fund} HYPE to your dev wallet`, hash: await fundFromInjected(dev, parseEther(fund)) }))}>
-              {busy === 'fund' ? 'Confirm in your wallet…' : 'Top up from browser wallet'}
-            </button>
-          </div>
-          {!hasInjectedWallet() && <small className="muted">No browser wallet found. Send HYPE to the address above instead</small>}
+        </div>
 
-          <hr className="hairline" />
-          <div className="wallets-head">
-            <h2>Your wallets</h2>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button className="btn btn-secondary" disabled={!!busy} onClick={() => setImporting((v) => !v)}>
-                <Upload size={16} strokeWidth={1.5} /> Import
-              </button>
-              <button className="btn btn-secondary" disabled={!!busy} onClick={() => void run('new', async () => ({ text: `Made ${(await engine.newWallet()).label}` }))}>
-                <Plus size={16} strokeWidth={1.5} /> New
-              </button>
-            </div>
-          </div>
-          {importing && (
-            <div className="import-box">
-              <label className="field">
-                <span>Private keys, one per line</span>
-                <textarea className="input mono" style={{ height: 96 }} value={importText} spellCheck={false} autoComplete="off" onChange={(e) => setImportText(e.target.value)} placeholder="0x…" />
-                <small>Or pick a keys file, like one exported from Myrimdon. Keys are locked to your connected wallet and stay in this browser</small>
-              </label>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button className="btn btn-primary" disabled={!importText.trim() || !!busy} onClick={() => void doImport(importText)}>
-                  Import {keysIn(importText).length || ''} {keysIn(importText).length === 1 ? 'wallet' : 'wallets'}
-                </button>
-                <label className="btn btn-secondary" style={{ cursor: 'pointer' }}>
-                  Choose file
-                  <input type="file" accept=".txt,.csv,.json,text/plain" style={{ display: 'none' }} onChange={async (e) => { const t = await e.target.files?.[0]?.text(); if (t) void doImport(t); e.target.value = ''; }} />
-                </label>
-              </div>
-            </div>
-          )}
-          <div className="wallet-list">
-            {wallets.map((w) => (
-              <div key={w.address} className={`wallet-row${w.address === dev ? ' is-dev' : ''}`}>
-                <span className="wallet-label">{w.label}</span>
-                <a className="mono secondary" href={addressUrl(w.address)} target="_blank" rel="noreferrer">{short(w.address)}</a>
-                <span className="mono num" style={{ textAlign: 'right' }}>{balances[w.address] === undefined ? '…' : balances[w.address]! < 0n ? '–' : hype(balances[w.address]!)}</span>
-                {w.address === dev ? (
-                  <span className="dev-tag">Dev wallet</span>
-                ) : (
-                  <button className="btn btn-ghost" style={{ height: 28 }} disabled={!!busy} onClick={() => void run('setdev', async () => { await engine.setDev(w.address); return { text: `${w.label} is now your dev wallet` }; })}>
-                    Use as dev
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-          <p className="note">Any wallet here can be the dev wallet that launches, or a bundle wallet in a launch. Launching points a dev wallet at the Myrimdon contract through EIP-7702. It keeps working as a normal wallet everywhere else.</p>
-        </section>
-
-        <section className="card wallet-side">
-          <h2>Withdraw from dev wallet</h2>
-          <label className="field">
-            <span>To address</span>
-            <input className="input mono" value={to} placeholder="0x…" onChange={(e) => setTo(e.target.value.trim())} />
-          </label>
-          {hasInjectedWallet() && (
-            <button className="btn btn-ghost" style={{ justifyContent: 'flex-start', marginTop: -8 }} onClick={() => void connectedAddress().then(setTo, (e) => setMsg({ ok: false, text: errText(e) }))}>
-              <Link2 size={16} strokeWidth={1.5} /> Use my browser wallet
-            </button>
-          )}
-          <label className="field">
-            <span>Amount</span>
-            <span className="input-suffix">
-              <input className="input mono" inputMode="decimal" value={amt} placeholder="max" onChange={(e) => setAmt(e.target.value)} />
-              <em>HYPE</em>
-            </span>
-          </label>
-          <button
-            className="btn btn-secondary"
-            disabled={!isAddress(to) || (amt !== '' && !amountOk(amt)) || !!busy}
-            onClick={() => void run('withdraw', async () => ({ text: 'Sent', hash: await engine.withdraw(to as Address, amt === '' ? 'max' : parseEther(amt)) }))}
-          >
-            {busy === 'withdraw' ? 'Sending…' : amt === '' ? 'Withdraw everything' : `Withdraw ${amt} HYPE`}
+        <div className="w-move">
+          <span className="input-suffix" style={{ flex: 1 }}>
+            {mode === 'fund' ? (
+              <input className="input mono" inputMode="decimal" value={fund} onChange={(e) => setFund(e.target.value)} aria-label="Amount to top up" />
+            ) : (
+              <input className="input mono" inputMode="decimal" value={amt} placeholder="All" onChange={(e) => setAmt(e.target.value)} aria-label="Amount to withdraw" />
+            )}
+            <em>HYPE</em>
+          </span>
+          <button className="btn btn-primary" style={{ height: 40 }} disabled={!canSend || !!busy} onClick={() => void send()}>
+            {busy === 'fund' || busy === 'withdraw' ? 'Confirm…' : mode === 'fund' ? 'Top up' : amt === '' ? 'Withdraw all' : 'Withdraw'}
           </button>
-
-          <hr className="hairline" />
-          <h2>Backup and export</h2>
-          <p className="note">The backup file holds every wallet, locked to your connected wallet account. Download it again after each launch.</p>
-          <button className="btn btn-secondary" onClick={() => download(engine.vault.backupBlob(), `myrimdon-backup-${new Date().toISOString().slice(0, 10)}.json`)}>
-            <Download size={16} strokeWidth={1.5} /> Download backup
-          </button>
-          {!confirmExport ? (
-            <button className="btn btn-secondary" onClick={() => setConfirmExport(true)}>
-              <KeyRound size={16} strokeWidth={1.5} /> Export all keys
-            </button>
+        </div>
+        <div className="w-move-note note">
+          {mode === 'fund' ? (
+            hasInjectedWallet() ? 'From your connected wallet. Optional: each launch takes what it needs from it anyway' : `No browser wallet found. Send HYPE to ${short(dev)} instead`
+          ) : editTo ? (
+            <input className="input mono" value={to} placeholder="0x…" autoFocus onChange={(e) => setTo(e.target.value.trim())} aria-label="Send to address" />
           ) : (
-            <div className="import-box">
-              <p className="note" style={{ margin: 0 }}>This saves every private key unencrypted: your wallets and every launch's bundle wallets. Anyone who gets the file controls them.</p>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button className="btn btn-danger" onClick={() => { download(new Blob([engine.exportKeysText()], { type: 'text/plain' }), `myrimdon-keys-${new Date().toISOString().slice(0, 10)}.txt`); setConfirmExport(false); }}>
-                  Download keys file
-                </button>
-                <button className="btn btn-ghost" onClick={() => setConfirmExport(false)}>Cancel</button>
-              </div>
-            </div>
-          )}
-          <button className="btn btn-ghost" style={{ justifyContent: 'flex-start' }} onClick={() => setShowKey((v) => !v)}>
-            <KeyRound size={16} strokeWidth={1.5} /> {showKey ? 'Hide dev key' : 'Show dev key'}
-          </button>
-          {showKey && <CopyText text={engine.vault.data.dev} label="Copy dev key" />}
-        </section>
-      </div>
-      <StartOver engine={engine} onChange={onChange} />
-      {msg && (
-        <div className={msg.ok ? 'ok' : 'error'} style={{ marginTop: 16 }}>
-          {msg.text}
-          {msg.hash && (
             <>
-              {' '}
-              <a href={txUrl(msg.hash)} target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>
-                View
-              </a>
+              To {toYou ? 'your wallet' : 'another wallet'} <span className="mono muted">{short(to)}</span> · <button type="button" className="link-btn" onClick={() => setEditTo(true)}>Change</button>
             </>
           )}
         </div>
-      )}
+        {msg && (
+          <div className={msg.ok ? 'ok' : 'error'}>
+            {msg.text}
+            {msg.hash && <> <a href={txUrl(msg.hash)} target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>View</a></>}
+          </div>
+        )}
+
+        <hr className="hairline" />
+        <div className="wallets-head">
+          <h2>Wallets <span className="mono muted w-count">{wallets.length}</span></h2>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="btn btn-secondary" disabled={!!busy} onClick={() => setImporting((v) => !v)}>
+              <Upload size={16} strokeWidth={1.5} /> Import
+            </button>
+            <button className="btn btn-secondary" disabled={!!busy} onClick={() => void run('new', async () => ({ text: `Made ${(await engine.newWallet()).label}` }))}>
+              <Plus size={16} strokeWidth={1.5} /> New
+            </button>
+          </div>
+        </div>
+        {importing && (
+          <div className="import-box">
+            <label className="field">
+              <span>Private keys, one per line</span>
+              <textarea className="input mono" style={{ height: 96 }} value={importText} spellCheck={false} autoComplete="off" onChange={(e) => setImportText(e.target.value)} placeholder="0x…" />
+              <small>Or pick a keys file. Keys stay in this browser, locked to your connected wallet</small>
+            </label>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn btn-primary" disabled={!importText.trim() || !!busy} onClick={() => void doImport(importText)}>
+                Import {keysIn(importText).length || ''} {keysIn(importText).length === 1 ? 'wallet' : 'wallets'}
+              </button>
+              <label className="btn btn-secondary" style={{ cursor: 'pointer' }}>
+                Choose file
+                <input type="file" accept=".txt,.csv,.json,text/plain" style={{ display: 'none' }} onChange={async (e) => { const t = await e.target.files?.[0]?.text(); if (t) void doImport(t); e.target.value = ''; }} />
+              </label>
+            </div>
+          </div>
+        )}
+        <div className="wallet-list">
+          {wallets.map((w) => (
+            <div key={w.address} className={`wallet-row${w.address === dev ? ' is-dev' : ''}`}>
+              <span className="wallet-label">{w.label}</span>
+              <a className="mono secondary" href={addressUrl(w.address)} target="_blank" rel="noreferrer">{short(w.address)}</a>
+              <span className="mono num" style={{ textAlign: 'right' }}>{balances[w.address] === undefined ? '…' : balances[w.address]! < 0n ? '–' : hype(balances[w.address]!)}</span>
+              {w.address === dev ? (
+                <span className="dev-tag">Launches</span>
+              ) : (
+                <button className="btn btn-ghost" style={{ height: 28 }} disabled={!!busy} onClick={() => void run('setdev', async () => { await engine.setDev(w.address); return { text: `${w.label} now launches` }; })}>
+                  Launch with this
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <hr className="hairline" />
+        <div className="w-backup">
+          <div>
+            <h2>Backup</h2>
+            <p className="note">Download it again after each launch</p>
+          </div>
+          <div className="w-backup-actions">
+            <button className="btn btn-secondary" onClick={() => download(engine.vault.backupBlob(), `myrimdon-backup-${new Date().toISOString().slice(0, 10)}.json`)}>
+              <Download size={16} strokeWidth={1.5} /> Download backup
+            </button>
+            <button className="btn btn-ghost" onClick={() => setConfirmExport((v) => !v)}>
+              <KeyRound size={16} strokeWidth={1.5} /> Export keys
+            </button>
+            <button className="btn btn-ghost" onClick={() => setShowKey((v) => !v)}>
+              {showKey ? 'Hide launch key' : 'Show launch key'}
+            </button>
+          </div>
+        </div>
+        {confirmExport && (
+          <div className="import-box">
+            <p className="note" style={{ margin: 0 }}>This saves every private key unencrypted. Anyone who gets the file controls the wallets.</p>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="btn btn-danger" onClick={() => { download(new Blob([engine.exportKeysText()], { type: 'text/plain' }), `myrimdon-keys-${new Date().toISOString().slice(0, 10)}.txt`); setConfirmExport(false); }}>
+                Download keys file
+              </button>
+              <button className="btn btn-ghost" onClick={() => setConfirmExport(false)}>Cancel</button>
+            </div>
+          </div>
+        )}
+        {showKey && <div><CopyText text={engine.vault.data.dev} label="Copy launch key" /></div>}
+
+        <details className="w-danger">
+          <summary>Start over</summary>
+          <StartOver engine={engine} onChange={onChange} />
+        </details>
+      </section>
     </div>
   );
 }
