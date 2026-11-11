@@ -23,7 +23,7 @@ import {
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { launchGas } from '@core/deploy';
 import { deadlineIn, decodeExecute, encodeExecute, encodeKitLaunch, encodeSellAll, encodeSweepFor, encodeWalletBuy, kitAbi, kitCode, signController, type LaunchPlan, type Pool, type SellLeg } from '@core/kit';
-import { encodeElysPumpLaunch, encodeKleosLaunch, encodePerpMeLaunch, encodePangeaLaunch, encodeLaunch, kleosTermsAbi, KLEOS_LAUNCHPAD, PANGEA_LAUNCHPAD, pangeaAbi, pangeaMetadataUri, minePangeaSalt, launchpadFor, newSalt, type LaunchpadId, type TokenInfo } from '@core/launchpad';
+import { encodeAscendLaunch, encodeBoxaLaunch, encodeOwnRouterBuy, DEV_BUY_BY_SWAP, encodeZyoraLaunch, OWN_ROUTER, encodeElysPumpLaunch, encodeKleosLaunch, encodePerpMeLaunch, encodePangeaLaunch, encodeLaunch, kleosTermsAbi, KLEOS_LAUNCHPAD, PANGEA_LAUNCHPAD, pangeaAbi, pangeaMetadataUri, minePangeaSalt, launchpadFor, newSalt, type LaunchpadId, type TokenInfo } from '@core/launchpad';
 import { bundleAuthorizations, client, elysium, logsClient, ensureKitDeployed, sendAsKit, walletFor, type FeeOverride } from './chain';
 import type { SavedWallet, StoredLaunch, Vault } from './vault';
 import { AGORA_ROUTER, routeQuote, type RouteQuote } from './agora';
@@ -74,6 +74,7 @@ export interface Preview {
   devNeeded: bigint; // everything the dev wallet itself pays for this launch
   walletShort: bigint[]; // separate mode: what the dev wallet tops up per wallet (0 when self-funded)
   launchGasUnits: bigint; // fixed gas limit for the launch transaction
+  devMinOut: bigint; // the dev buy's price floor
   launchData: Hex;
 }
 
@@ -255,6 +256,7 @@ export class Engine {
     const spend = d.devBuy + amounts.reduce((a, b) => a + b, 0n);
     const fee = feeFor(spend);
     let salt = newSalt(d.symbol);
+    const zyoraDeadline = deadlineIn(1800);
     if (d.launchpad === 'pangea') {
       const [deployer, initHash] = await Promise.all([
         client.readContract({ address: PANGEA_LAUNCHPAD.factory, abi: pangeaAbi, functionName: 'tokenDeployer' }),
@@ -273,28 +275,48 @@ export class Engine {
       ? encodePerpMeLaunch(d, devMinOut, dev.address, salt)
       : d.launchpad === 'pangea'
       ? encodePangeaLaunch(d, dev.address, salt, d.devBuy)
+      : d.launchpad === 'zyora'
+      ? encodeZyoraLaunch(d, salt, d.devBuy, devMinOut, zyoraDeadline)
+      : d.launchpad === 'boxa'
+      ? encodeBoxaLaunch(d, salt, d.buyFeeBps, d.sellFeeBps, zyoraDeadline)
+      : d.launchpad === 'ascend'
+      ? encodeAscendLaunch(d, salt, dev.address)
       : encodeLaunch(d, d.devBuy, devMinOut, dev.address, salt, d.montraCategory);
     const addrs = bundle.map((b) => b.account.address);
-    const plan = this.plan(dev.address, launchData(0n), d, addrs, addrs.map(() => 0n), fee);
+    const ownRouter = OWN_ROUTER.includes(d.launchpad);
+    // Launchpads with their own router: the bundle is the launch, then a router buy per wallet.
+    const plan = ownRouter ? null : this.plan(dev.address, launchData(0n), d, addrs, addrs.map(() => 0n), fee);
+    const launchStep: Hex = ownRouter ? '0x' : encodeKitLaunch(plan!);
 
-    const token = decodeAbiParameters(parseAbiParameters('address'), await this.simulate(dev.address, encodeKitLaunch(plan)))[0] as Address;
+    const token = ownRouter
+      ? (decodeAbiParameters(parseAbiParameters('address, bytes32'), (decodeExecute(await this.simulate(dev.address, encodeExecute([{ target: launchpadFor(d.launchpad).factory, value: DEV_BUY_BY_SWAP.includes(d.launchpad) ? 0n : d.devBuy, data: launchData(0n) }]))))[0]!)[0] as Address)
+      : (decodeAbiParameters(parseAbiParameters('address'), await this.simulate(dev.address, launchStep))[0] as Address);
     const holders = [dev.address, ...addrs];
     const calls = [
-      { target: dev.address, value: 0n, data: encodeKitLaunch(plan) },
+      ...(ownRouter ? ownRouterCalls(d, launchData(0n), token, addrs, amounts, addrs.map(() => 0n), fee, dev.address) : [{ target: dev.address, value: 0n, data: launchStep }]),
       ...holders.map((h) => ({ target: token, value: 0n, data: encodeFunctionData({ abi: erc20, functionName: 'balanceOf', args: [h] }) })),
       { target: token, value: 0n, data: encodeFunctionData({ abi: erc20, functionName: 'totalSupply' }) },
     ];
     const rets = decodeFunctionResult({ abi: kitAbi, functionName: 'execute', data: await this.simulate(dev.address, encodeExecute(calls)) }) as Hex[];
-    const bals = rets.slice(1, 1 + holders.length).map(num);
-    const supply = num(rets[1 + holders.length]!);
+    const skip = calls.length - holders.length - 1; // the launch steps before the balance reads
+    const bals = rets.slice(skip, skip + holders.length).map(num);
+    const supply = num(rets[skip + holders.length]!);
     if (supply <= 0n) throw new Error('Unable to verify token supply');
     const maxDevPct = d.launchpad === 'kleos' ? 5 : MAX_DEV_PCT;
     if (bals[0]! * 100n > supply * BigInt(maxDevPct)) throw new Error(`Dev buy exceeds the ${maxDevPct}% supply limit. Lower the amount`);
     if (bals.slice(1).some(b => b * 100n > supply * BigInt(MAX_WALLET_PCT))) throw new Error(`A bundle buy exceeds the Myrimdon ${MAX_WALLET_PCT}% supply limit. Lower the per-wallet amount`);
     const [balance, fees, block] = await Promise.all([this.balance(dev.address), client.estimateFeesPerGas(), client.getBlockNumber()]);
-    // ElysPump's direct launch alone used ~1.41M gas in a recent receipt; allow
-    // additional room for KitAccount and every bundled swap.
-    const gasUnits = d.launchpad !== 'montra' ? 1_900_000n + 180_000n * BigInt(count) : launchGas(count);
+    // The launch's real gas, estimated with the kit code in place (with 25% room). Where the node
+    // can't estimate that way, fall back per launchpad: ElysPump's launch alone used ~1.41M in a
+    // recent receipt, Ascend's ~5.1M (it deploys more), plus room for KitAccount and every swap.
+    const fullLaunch = ownRouter
+      ? encodeExecute(ownRouterCalls(d, launchData(0n), token, addrs, amounts, addrs.map(() => 0n), fee, dev.address))
+      : launchStep;
+    const estimated = await client
+      .estimateGas({ account: dev.address, to: dev.address, data: fullLaunch, stateOverride: [{ address: dev.address, code: kitCode, balance: BIG }] })
+      .catch(() => null);
+    const fallbackGas = d.launchpad === 'ascend' ? 6_600_000n + 260_000n * BigInt(count + 1) : d.launchpad !== 'montra' ? 3_000_000n + 250_000n * BigInt(count + 1) : launchGas(count);
+    const gasUnits = estimated ? (estimated * 125n) / 100n + 100_000n : fallbackGas;
     // Separate buys: each wallet pays its own buy and gas. The dev wallet only tops up a
     // wallet that is short, so a teammate who funded their own wallet costs the dev nothing.
     const separate = d.buyMode === 'separate';
@@ -327,6 +349,7 @@ export class Engine {
       minOuts: bals.slice(1).map((b) => minus(b, SLIPPAGE_BPS)),
       walletGas,
       launchData: launchData(d.devBuy > 0n ? minus(bals[0]!, SLIPPAGE_BPS) : 0n),
+      devMinOut: d.devBuy > 0n ? minus(bals[0]!, SLIPPAGE_BPS) : 0n,
     };
   }
 
@@ -355,6 +378,8 @@ export class Engine {
         createdAt: Date.now(),
         wallets,
         dev: dev.address,
+        // Coins on a launchpad with its own router sell through Agora's route.
+        route: OWN_ROUTER.includes(d.launchpad) ? 'agora' : undefined,
       };
       await this.vault.update((v) => v.launches.push(launch));
       const set = (patch: Partial<StoredLaunch>) => this.vault.update(() => Object.assign(launch, patch));
@@ -405,7 +430,7 @@ export class Engine {
               type: 'eip1559',
               to: pool.router,
               value: amount,
-              data: encodeWalletBuy(p.token, pool, amount, (amount * worstRate) / scale, account.address, deadlineIn(300)),
+              data: walletBuyTx(d.launchpad, p.token, pool, amount, (amount * worstRate) / scale, account.address).data,
               nonce,
               gas: buyGas,
               maxFeePerGas: maxFee,
@@ -414,8 +439,12 @@ export class Engine {
           }));
         }
 
-        const plan = this.plan(dev.address, p.launchData, d, d.buyMode === 'separate' ? [] : wallets.map((x) => x.address), d.buyMode === 'separate' ? [] : p.minOuts, p.fee);
-        const hash = await sendAsKit(dev, encodeKitLaunch(plan), [], launchFees);
+        // A launchpad with its own router: the launch, then (in one transaction) each wallet's router buy.
+        const own = OWN_ROUTER.includes(d.launchpad);
+        const launchCall = own
+          ? encodeExecute(ownRouterCalls(d, p.launchData, p.token, d.buyMode === 'separate' ? [] : wallets.map((x) => x.address), amounts, d.buyMode === 'separate' ? [] : p.minOuts, p.fee, dev.address, p.devMinOut))
+          : encodeKitLaunch(this.plan(dev.address, p.launchData, d, d.buyMode === 'separate' ? [] : wallets.map((x) => x.address), d.buyMode === 'separate' ? [] : p.minOuts, p.fee, p.devMinOut));
+        const hash = await sendAsKit(dev, launchCall, [], launchFees);
         // Fire every pre-signed buy straight behind the launch.
         // A send error can mean the RPC lost its response after accepting the tx.
         // Keep the deterministic hash and check for a receipt before any fallback.
@@ -425,7 +454,9 @@ export class Engine {
         const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
         if (r.status !== 'success') await set({ status: 'failed', block: r.blockNumber.toString() });
         else {
-          const token = tokenFromLogs(r.logs, pool.hooks) ?? p.token;
+          // Own-router launchpads give the token's address up front (CREATE2 from the salt); Ascend's
+          // pool pairs with WHYPE, so its pool record can't tell which side is the coin.
+          const token = OWN_ROUTER.includes(d.launchpad) ? p.token : tokenFromLogs(r.logs, pool.hooks) ?? p.token;
           await set({ status: 'live', token, block: r.blockNumber.toString() });
           if (d.buyMode === 'separate') {
             const fast = await Promise.all(fastHashes.map(async (h) => {
@@ -446,14 +477,14 @@ export class Engine {
               const amount = amounts[i]!;
               const before = await client.readContract({ address: token, abi: erc20, functionName: 'balanceOf', args: [account.address] });
               const quoteCalls = [
-                { target: pool.router, value: amount, data: encodeWalletBuy(token, pool, amount, 0n, account.address, deadlineIn(300)) },
+                { target: pool.router, value: amount, data: walletBuyTx(d.launchpad, token, pool, amount, 0n, account.address).data },
                 { target: token, value: 0n, data: encodeFunctionData({ abi: erc20, functionName: 'balanceOf', args: [account.address] }) },
               ];
               const returns = decodeExecute(await this.simulate(account.address, encodeExecute(quoteCalls)));
               const after = decodeAbiParameters(parseAbiParameters('uint256'), returns[1]!)[0];
               const quoted = after - before;
               if (quoted <= 0n) throw new Error('The live pool quoted no tokens for this wallet');
-              const data = encodeWalletBuy(token, pool, amount, minus(quoted, SLIPPAGE_BPS), account.address, deadlineIn(300));
+              const data = walletBuyTx(d.launchpad, token, pool, amount, minus(quoted, SLIPPAGE_BPS), account.address).data;
               const h = await walletFor(account).sendTransaction({ to: pool.router, value: amount, data });
               const receipt = await client.waitForTransactionReceipt({ hash: h, timeout: 120_000 });
               if (receipt.status !== 'success') throw new Error(`Wallet ${i + 1} buy reverted`);
@@ -487,16 +518,19 @@ export class Engine {
     });
   }
 
-  private plan(dev: Address, data: Hex, d: Draft, wallets: Address[], minOuts: bigint[], fee: bigint): LaunchPlan {
+  private plan(dev: Address, data: Hex, d: Draft, wallets: Address[], minOuts: bigint[], fee: bigint, devMinOut = 0n): LaunchPlan {
     const pad = launchpadFor(d.launchpad);
+    const amounts = wallets.map((_, i) => d.walletBuys?.[i] ?? d.eachBuy);
+    // BOXA's launch takes no HYPE: the dev buy is the first router buy, in the same transaction.
+    const swapDev = DEV_BUY_BY_SWAP.includes(d.launchpad) && d.devBuy > 0n;
     return {
       factory: pad.factory,
       data,
-      devBuy: d.devBuy,
+      devBuy: swapDev ? 0n : d.devBuy,
       pool: pad.pool,
-      wallets,
-      amounts: wallets.map((_, i) => d.walletBuys?.[i] ?? d.eachBuy),
-      minOuts,
+      wallets: swapDev ? [dev, ...wallets] : wallets,
+      amounts: swapDev ? [d.devBuy, ...amounts] : amounts,
+      minOuts: swapDev ? [devMinOut, ...minOuts] : minOuts,
       feeTo: FEE_WALLET ?? dev,
       fee,
       deadline: deadlineIn(900),
@@ -1074,6 +1108,33 @@ async function routedLegs(token: Address, picks: { address: Address; amount: big
   return { legs, quotes };
 }
 const balanceOfAbi = parseAbi(['function balanceOf(address) view returns (uint256)']);
+
+/**
+ * A launch on a launchpad with its own router (Zyora): the launch with the dev buy, then each
+ * wallet's buy through that router (tokens straight to the wallet), then the kit fee.
+ */
+function ownRouterCalls(d: Draft, launchData: Hex, token: Address, wallets: Address[], amounts: bigint[], minOuts: bigint[], fee: bigint, dev?: Address, devMinOut = 0n): Call[] {
+  const pad = launchpadFor(d.launchpad);
+  const deadline = deadlineIn(900);
+  // Ascend's launch takes no HYPE: its dev buy is the first router buy.
+  const bySwap = DEV_BUY_BY_SWAP.includes(d.launchpad);
+  const swapDev = bySwap && d.devBuy > 0n && !!dev;
+  const buyers = swapDev ? [dev!, ...wallets] : wallets;
+  const sizes = swapDev ? [d.devBuy, ...amounts] : amounts;
+  const floors = swapDev ? [devMinOut, ...minOuts] : minOuts;
+  return [
+    { target: pad.factory, value: bySwap ? 0n : d.devBuy, data: launchData },
+    ...buyers.map((w, i) => ({ target: pad.pool.router, value: sizes[i]!, data: encodeOwnRouterBuy(d.launchpad, token, sizes[i]!, floors[i] ?? 0n, w, deadline) })),
+    ...feeCalls(fee),
+  ];
+}
+
+/** One wallet's own buy of a just-launched coin: Zyora's router, or the Universal Router. */
+function walletBuyTx(pad: LaunchpadId, token: Address, pool: Pool, amount: bigint, minOut: bigint, recipient: Address): { to: Address; data: Hex } {
+  return OWN_ROUTER.includes(pad)
+    ? { to: pool.router, data: encodeOwnRouterBuy(pad, token, amount, minOut, recipient, deadlineIn(300)) }
+    : { to: pool.router, data: encodeWalletBuy(token, pool, amount, minOut, recipient, deadlineIn(300)) };
+}
 
 /** One buy per wallet through the Universal Router, then the kit fee. With `measure`, each wallet's balance is read after. */
 function buyCalls(token: Address, pool: Pool, picks: { address: Address; amount: bigint }[], minOuts: bigint[], fee: bigint, measure: boolean) {

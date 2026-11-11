@@ -1,6 +1,6 @@
 import { encodeAbiParameters, encodeFunctionData, getContractAddress, keccak256, parseAbi, parseAbiParameters, toHex, zeroAddress, type Address, type Hex } from 'viem';
 
-export type LaunchpadId = 'montra' | 'elyspump' | 'kleos' | 'perpme' | 'pangea';
+export type LaunchpadId = 'montra' | 'elyspump' | 'kleos' | 'perpme' | 'pangea' | 'zyora' | 'boxa' | 'ascend';
 
 // Montra's enabled HYPE launch configurations (api.montramarkets.xyz/api/config,
 // 9 Nov 2026). The category is the on-chain configuration ID, not fee bps.
@@ -88,7 +88,55 @@ export const PANGEA_LAUNCHPAD = {
   },
 } as const;
 
-export const LAUNCHPADS = { montra: MAIN_LAUNCHPAD, elyspump: ELYSPUMP_LAUNCHPAD, kleos: KLEOS_LAUNCHPAD, perpme: PERPME_LAUNCHPAD, pangea: PANGEA_LAUNCHPAD } as const;
+// Zyora runs its own Uniswap v4 pool manager and its own router (contracts from zyora.fun's site
+// config, 11 Nov 2026). The launch is CREATE2 from the sender and salt, so a simulated launch gives
+// the token's address; a bundle is the launch, then a router buy for each wallet, in one transaction.
+// Its pools aren't on the main pool manager, so its coins sell through Agora's route.
+export const ZYORA_LAUNCHPAD = {
+  id: 'zyora', name: 'Zyora',
+  factory: '0x878bb2a37C148e8987b709371b6356EEaFFEc0BD' as Address,
+  poolManager: '0x9fc48776883a89b9611979069ce25be1e82a536d' as Address,
+  pool: {
+    router: '0x43d30F8B5ad460DadAA072fa69803e1F566eF122' as Address, // Zyora's router: buyExactIn(token, minOut, recipient, deadline)
+    fee: 0, tickSpacing: 200,
+    hooks: '0xd44b726cdeF2E95a37a3C881928FCef3c9b5aAcc' as Address,
+  },
+} as const;
+
+// BOXA (boxa.pro) runs its own Uniswap v4 pool manager with a standard Universal Router on it, so
+// launches, bundled buys and sells work as on the main pool manager. Its site was down on
+// 11 Nov 2026; the launch layout was read from 40 real launches and checked by simulation.
+export const BOXA_LAUNCHPAD = {
+  id: 'boxa', name: 'BOXA',
+  factory: '0xa9f082af704a8b2e0087cca2edb41e3ebf665e42' as Address,
+  poolManager: '0x06c63714fbf1f5753017123e2fcfdede4540b2c4' as Address,
+  pool: {
+    router: '0xeb9ea0da6c825ec0e41adcc8e80b45de6b27d5b3' as Address, // Universal Router on BOXA's pool manager
+    fee: 0, tickSpacing: 200,
+    hooks: '0xB3E25CDf4a2f42e7f37aB3aE43Bfb90EE8052AcC' as Address,
+  },
+} as const;
+
+// Ascend pairs its coins with WHYPE on the main pool manager (dynamic-fee hook 0xe0dE...). Its launch
+// takes no HYPE and no metadata; buys go through the Universal Router, wrapping HYPE first.
+// Layout read from real launches (11 Nov 2026) and checked by simulation; it sells through Agora's route.
+export const ASCEND_LAUNCHPAD = {
+  id: 'ascend', name: 'Ascend',
+  factory: '0x63f6a8a8d0257c0363251a50cde8a8b1046e4d19' as Address,
+  poolManager: '0xe2e105d3f7209a9da11f83ccf3e7398a753823f1' as Address,
+  pool: {
+    router: '0x1b341fdd55d56f8e08409a2c25ddfad93eb03c1a' as Address, // Universal Router
+    fee: 0x800000, tickSpacing: 200,
+    hooks: '0xe0dEF4221b9840a610D4e7d55812a79A6431a8eC' as Address,
+  },
+} as const;
+export const WHYPE = '0xbA876237B0F021A6c6D852d6c26E107997cC5E81' as Address;
+
+export const LAUNCHPADS = { montra: MAIN_LAUNCHPAD, elyspump: ELYSPUMP_LAUNCHPAD, kleos: KLEOS_LAUNCHPAD, perpme: PERPME_LAUNCHPAD, pangea: PANGEA_LAUNCHPAD, zyora: ZYORA_LAUNCHPAD, boxa: BOXA_LAUNCHPAD, ascend: ASCEND_LAUNCHPAD } as const;
+/** Launchpads whose launch takes no HYPE: the dev buy is a router buy in the launch transaction. */
+export const DEV_BUY_BY_SWAP: readonly LaunchpadId[] = ['boxa', 'ascend'];
+/** Launchpads with their own router: bundles call it directly, and their coins sell through Agora's route. */
+export const OWN_ROUTER: readonly LaunchpadId[] = ['zyora', 'ascend'];
 export function launchpadFor(id: LaunchpadId) {
   const pad = LAUNCHPADS[id];
   if (!pad) throw new Error('Unknown launchpad');
@@ -268,3 +316,78 @@ export function encodeLaunch(t: TokenInfo, devBuy: bigint, devMinOut: bigint, fe
 }
 
 export const newSalt = (symbol: string): Hex => keccak256(toHex(`${symbol}:${Date.now()}:${Math.random()}`));
+
+// ---- Zyora ----
+
+const zyoraLaunchAbi = parseAbi([
+  'struct LaunchParams { uint64 configId; string name; string symbol; string metadataURI; bytes32 salt; uint256 maxLaunchFee; uint256 firstBuy; uint256 minTokensOut; uint256 deadline; uint16 creatorTaxBps; }',
+  'function launch(LaunchParams params) payable returns (address token, bytes32 poolId)',
+]);
+export const zyoraRouterAbi = parseAbi([
+  'function buyExactIn(address token, uint256 minTokensOut, address recipient, uint256 deadline) payable returns (uint256 tokensOut)',
+]);
+
+/** Zyora's metadata, in the shape its own site uploads, kept inline as a data link (as Pangea's is). */
+export const zyoraMetadataUri = (t: TokenInfo) =>
+  `data:application/json;base64,${base64Json({ name: t.name, symbol: t.symbol, description: t.description ?? '', image: t.image, links: { website: t.website ?? '', twitter: t.x ?? '', telegram: t.telegram ?? '' } })}`;
+
+/** Zyora's launch: configuration 0 (HYPE), no creator tax, `devBuy` as the first buy. */
+export function encodeZyoraLaunch(t: TokenInfo, salt: Hex, devBuy: bigint, devMinOut: bigint, deadline: bigint): Hex {
+  return encodeFunctionData({
+    abi: zyoraLaunchAbi,
+    functionName: 'launch',
+    args: [{ configId: 0n, name: t.name, symbol: t.symbol, metadataURI: zyoraMetadataUri(t), salt, maxLaunchFee: 0n, firstBuy: devBuy, minTokensOut: devMinOut, deadline, creatorTaxBps: 0 }],
+  });
+}
+
+/** A HYPE buy of a Zyora coin through Zyora's router, tokens to `recipient`. */
+export const encodeZyoraBuy = (token: Address, minOut: bigint, recipient: Address, deadline: bigint): Hex =>
+  encodeFunctionData({ abi: zyoraRouterAbi, functionName: 'buyExactIn', args: [token, minOut, recipient, deadline] });
+
+// ---- BOXA ----
+
+/**
+ * BOXA's launch (selector 0x24d86c6d), laid out as in real launches: name, symbol, salt, quote
+ * (zero for HYPE), start tick 166200, a 10000 share (every launch uses it), three zero fields, buy
+ * and sell tax in millionths (30000 is 3%), two zero fields, deadline, then JSON metadata. BOXA
+ * sends 70% of the tax to the creator. It returns (token, poolId).
+ */
+export function encodeBoxaLaunch(t: TokenInfo, salt: Hex, buyFeeBps: number, sellFeeBps: number, deadline: bigint): Hex {
+  const meta = JSON.stringify({ image: t.image, description: t.description ?? '', website: t.website ?? '', twitter: t.x ?? '', telegram: t.telegram ?? '' });
+  return `0x24d86c6d${encodeAbiParameters(
+    parseAbiParameters('(string,string,bytes32,address,int24,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,string)'),
+    [[t.name, t.symbol, salt, zeroAddress, 166200, 10000n, 0n, 0n, 0n, BigInt(buyFeeBps) * 100n, BigInt(sellFeeBps) * 100n, 0n, 0n, deadline, meta]],
+  ).slice(2)}` as Hex;
+}
+
+// ---- Ascend ----
+
+const ascendParams = parseAbiParameters('(string,string,address,uint256,uint256,bytes32,uint256,uint256,uint256),address,address,uint256,uint256');
+
+/** Ascend's launch without a first buy (selector 0xc254d9d4): WHYPE pair, the creator as owner and fee receiver. */
+export const encodeAscendLaunch = (t: TokenInfo, salt: Hex, creator: Address): Hex =>
+  `0xc254d9d4${encodeAbiParameters(ascendParams, [[t.name, t.symbol, WHYPE, 0n, 0n, salt, 0n, 10000n, 0n], creator, creator, 0n, 0n]).slice(2)}` as Hex;
+
+const exactInV2 = parseAbiParameters('((address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks) key,bool zeroForOne,uint128 amountIn,uint128 amountOutMinimum,uint256 minHopPrice,bytes hookData) params');
+
+/**
+ * A HYPE buy of an Ascend coin through the Universal Router: wrap HYPE to WHYPE inside the router,
+ * swap it on the coin's WHYPE pool (the router's current swap layout), tokens to `recipient`.
+ */
+export function encodeAscendBuy(token: Address, amount: bigint, minOut: bigint, recipient: Address, deadline: bigint): Hex {
+  const tokenFirst = BigInt(token) < BigInt(WHYPE);
+  const key = { currency0: tokenFirst ? token : WHYPE, currency1: tokenFirst ? WHYPE : token, fee: ASCEND_LAUNCHPAD.pool.fee, tickSpacing: ASCEND_LAUNCHPAD.pool.tickSpacing, hooks: ASCEND_LAUNCHPAD.pool.hooks };
+  const wrap = encodeAbiParameters(parseAbiParameters('address,uint256'), ['0x0000000000000000000000000000000000000002', amount]);
+  const swap = encodeAbiParameters(exactInV2, [{ key, zeroForOne: !tokenFirst, amountIn: amount, amountOutMinimum: minOut, minHopPrice: 0n, hookData: '0x' }]);
+  const settle = encodeAbiParameters(parseAbiParameters('address,uint256,bool'), [WHYPE, 0n, false]); // pay with the router's WHYPE
+  const take = encodeAbiParameters(parseAbiParameters('address,address,uint256'), [token, recipient, 0n]);
+  const v4 = encodeAbiParameters(parseAbiParameters('bytes,bytes[]'), ['0x060b0e', [swap, settle, take]]);
+  return encodeFunctionData({
+    abi: [{ type: 'function', name: 'execute', stateMutability: 'payable', inputs: [{ name: 'commands', type: 'bytes' }, { name: 'inputs', type: 'bytes[]' }, { name: 'deadline', type: 'uint256' }], outputs: [] }],
+    functionName: 'execute', args: ['0x0b10', [wrap, v4], deadline],
+  });
+}
+
+/** A launched coin's own-router buy: Zyora's router, or Ascend's wrap-and-swap. */
+export const encodeOwnRouterBuy = (pad: LaunchpadId, token: Address, amount: bigint, minOut: bigint, recipient: Address, deadline: bigint): Hex =>
+  pad === 'ascend' ? encodeAscendBuy(token, amount, minOut, recipient, deadline) : encodeZyoraBuy(token, minOut, recipient, deadline);

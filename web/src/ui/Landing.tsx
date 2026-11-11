@@ -66,7 +66,7 @@ export function Landing() {
         <div className="hero-text rise">
           <h1>Launch your token with ten wallets in the same block</h1>
           <p className="hero-sub">
-            Pick one of five Elysium launchpads. Your token, the dev buy and up to nine wallet buys land in one transaction, before anyone else can trade. Keys stay in your browser.
+            Pick one of eight Elysium launchpads. Your token, the dev buy and up to nine wallet buys land in one transaction, before anyone else can trade. Keys stay in your browser.
           </p>
           <div className="hero-actions">
             <a className="btn btn-primary btn-lg" href="#/app">

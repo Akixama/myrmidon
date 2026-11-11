@@ -1,6 +1,6 @@
 # Myrimdon
 
-Live at **https://myrimdon.com**. A website (and later a Telegram bot) for launching tokens on Elysium. You pick one of five launchpads, and your token, the dev buy and up to nine wallet buys go out together. You can also browse every coin on Elysium's launchpads and buy one with up to ten of your wallets in one transaction. Afterwards you sell from exactly the wallets you choose, or move everything back to the dev wallet.
+Live at **https://myrimdon.com**. A website (and later a Telegram bot) for launching tokens on Elysium. You pick one of eight launchpads, and your token, the dev buy and up to nine wallet buys go out together. You can also browse every coin on Elysium's launchpads and buy one with up to ten of your wallets in one transaction. Afterwards you sell from exactly the wallets you choose, or move everything back to the dev wallet.
 
 ## How it works
 
@@ -36,7 +36,7 @@ Live at **https://myrimdon.com**. A website (and later a Telegram bot) for launc
 
 ## Launchpads
 
-All five use the official Elysium v4 pool manager `0xe2e1…23f1` and Universal Router `0x1b34…3c1a`, each with its own pool key and launch format. See `src/launchpad.ts`.
+Montra, ElysPump, Kleos, PerpMe, Pangea and Ascend use the official Elysium v4 pool manager `0xe2e1…23f1` and Universal Router `0x1b34…3c1a`; BOXA and Zyora run their own pool managers. Each has its own pool key and launch format; see `src/launchpad.ts`. Every launch's gas is estimated with the kit code in place (plus 25%), since launches differ a lot: about 2.3M for BOXA or Zyora with two wallets, 5.5M for Kleos, 7M for Ascend.
 
 | Launchpad | Factory | Notes |
 | --- | --- | --- |
@@ -45,6 +45,9 @@ All five use the official Elysium v4 pool manager `0xe2e1…23f1` and Universal 
 | Kleos (v5) | `0x1c24…2E6A` | Buy and sell tax 1–10%; dev wallet gets 80%; dev buy capped at 5% |
 | PerpMe (v4) | `0xa338…48bd` | 1% pool fee, no transfer tax |
 | Pangea | `0x9Ae1…03CB` | 1% hook fee, 40 HYPE opening market cap; token addresses end in `6ea` |
+| BOXA | `0xa9f0…5e42`, its own pool manager `0x06c6…b2c4`, hook `0xB3E2…2AcC` | Buy and sell tax 1–10% (in millionths onchain); dev wallet gets 70%. Bundles and sells go through the Universal Router on BOXA's pool manager (`0xeb9e…d5b3`). The launch takes no HYPE, so the dev buy is the first router buy in the same transaction. Layout read from 40 real launches (boxa.pro was down) and checked by simulation |
+| Zyora | `0x878b…c0BD`, its own pool manager `0x9fc4…536d`, router `0x43d3…F122` | 1% trading fee; dev wallet gets 70%. Contracts from zyora.fun's config. The bundle is the launch (dev buy as Zyora's first buy), then Zyora's `buyExactIn` for each wallet, in one transaction. Sells go through Agora's route |
+| Ascend | `0x63f6…4d19`, hook `0xe0dE…a8eC` | Pairs with WHYPE; Ascend sets the fee. The launch takes no HYPE and carries no picture or description (Ascend's site adds those). Buys wrap HYPE in the Universal Router (current swap layout); the dev buy is the first of them. Sells go through Agora's route |
 
 ## Website (web/)
 
@@ -84,6 +87,7 @@ Hosting: `render.yaml` works as a Render Blueprint (free plan) with `/health` fo
   1. `npx hardhat node --port 8547`
   2. `npx tsx scripts/fork-test.ts`
 - `web/verify.mjs`: the website's wallet selection, percentage and upload checks.
+- `web/launch-fork.mjs`: a launch with a dev buy and two bundle wallets on any launchpad, in either buy mode, on a local fork (`PAD=boxa TAX=300 MODE=separate SELL=1 node launch-fork.mjs`; `LIVE=1 RPC=https://rpc.elysium.kinetiq.xyz` only previews against mainnet).
 - `web/buy-fork.mjs`: buying a live coin with three wallets (one transaction, or `MODE=separate` for separate buys), selling from one, and buying again, on a local fork:
   1. `FORK_RPC_URL=https://rpc.elysium.kinetiq.xyz npx hardhat node --port 8547`
   2. `cd web && TOKENS=<coin address> node buy-fork.mjs` (with `LIVE=1 RPC=https://rpc.elysium.kinetiq.xyz` it only prices against mainnet, no money moves)
