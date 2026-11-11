@@ -2,7 +2,7 @@
 // with what it's worth and the profit or loss on it (Agora's public wallet feed).
 import { RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { Address } from 'viem';
+import { formatEther, type Address } from 'viem';
 import type { Engine } from '../engine/engine';
 import { launchpadLabel, paced, usd, walletInfo, type WalletInfo } from '../engine/agora';
 
@@ -19,7 +19,7 @@ type Position = {
   held: Held[];
 };
 
-const hypeText = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(1) : Math.abs(n) >= 1 ? n.toFixed(2) : n.toFixed(4));
+const hypeText = (n: number) => (n === 0 ? '0' : Math.abs(n) >= 100 ? n.toFixed(1) : Math.abs(n) >= 1 ? n.toFixed(2) : n.toFixed(4));
 const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${hypeText(Math.abs(n))}`;
 const tone = (n: number | null) => (n === null || n === 0 ? 'muted' : n > 0 ? 'up' : 'down');
 
@@ -50,18 +50,28 @@ export function Portfolio({ engine, open }: { engine: Engine; open: (token: Addr
     ];
   }, [engine]);
   const [infos, setInfos] = useState<(WalletInfo | null)[] | null>(null);
+  // HYPE straight from the chain: shows at once, before Agora's coin values arrive.
+  const [chain, setChain] = useState<(number | null)[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [updated, setUpdated] = useState<number | null>(null);
   const [hideDust, setHideDust] = useState(true);
 
   const load = useCallback(async () => {
     setLoading(true);
-    // One request per wallet, spaced out to stay under Agora's 30 a minute.
-    const got = await paced(wallets.map((w) => () => walletInfo(w.address)), 350);
-    setInfos((prev) => got.map((g, i) => g ?? prev?.[i] ?? null));
+    void Promise.all(wallets.map((w) => engine.balance(w.address as Address).then((b) => Number(formatEther(b)), () => null))).then(setChain);
+    // One request per wallet, spaced out to stay under Agora's 30 a minute; each shows as it lands.
+    await paced(wallets.map((w, i) => async () => {
+      const g = await walletInfo(w.address);
+      setInfos((prev) => {
+        const next = prev ? [...prev] : wallets.map(() => null);
+        next[i] = g ?? prev?.[i] ?? null;
+        return next;
+      });
+      return g;
+    }), 350);
     setUpdated(Date.now());
     setLoading(false);
-  }, [wallets]);
+  }, [wallets, engine]);
 
   useEffect(() => {
     void load();
@@ -69,13 +79,19 @@ export function Portfolio({ engine, open }: { engine: Engine; open: (token: Addr
     return () => clearInterval(t);
   }, [load]);
 
-  const { positions, totals, hypeUsd, missing } = useMemo(() => {
+  const { positions, totals, hypeUsd, missing, perWallet } = useMemo(() => {
     const byToken = new Map<string, Position>();
     let hype = 0, coins = 0, pnl = 0, realized = 0, usdRate = 0, missing = 0;
+    const perWallet = wallets.map(() => ({ hype: null as number | null, coins: null as number | null }));
+    wallets.forEach((_, i) => {
+      const h = chain?.[i] ?? infos?.[i]?.hypeBalance ?? null;
+      perWallet[i]!.hype = h;
+      hype += h ?? 0;
+    });
     (infos ?? []).forEach((info, i) => {
       if (!info) { missing++; return; }
       usdRate = usdRate || info.hypeUsd;
-      hype += info.hypeBalance;
+      perWallet[i]!.coins = (info.holdings ?? []).reduce((t, h) => t + h.valueHype, 0);
       pnl += info.totals?.pnlHype ?? 0;
       realized += info.totals?.realizedHype ?? 0;
       for (const h of info.holdings ?? []) {
@@ -90,8 +106,8 @@ export function Portfolio({ engine, open }: { engine: Engine; open: (token: Addr
       }
     });
     const positions = [...byToken.values()].sort((a, b) => b.valueHype - a.valueHype);
-    return { positions, totals: { hype, coins, pnl, realized }, hypeUsd: usdRate, missing };
-  }, [infos, wallets]);
+    return { positions, totals: { hype, coins, pnl, realized }, hypeUsd: usdRate, missing, perWallet };
+  }, [infos, chain, wallets]);
 
   const shown = hideDust ? positions.filter((p) => p.valueHype >= 0.0005) : positions;
   const hidden = positions.length - shown.length;
@@ -109,10 +125,25 @@ export function Portfolio({ engine, open }: { engine: Engine; open: (token: Addr
       </div>
 
       <div className="tk-stats pf-totals">
-        <div className="tk-stat"><span className="secondary">Worth</span><span className="mono">{infos ? `${hypeText(totals.hype + totals.coins)} HYPE` : '…'}</span>{hypeUsd > 0 && infos && <span className="muted pf-usd">{usd((totals.hype + totals.coins) * hypeUsd)}</span>}</div>
+        <div className="tk-stat"><span className="secondary">Worth</span><span className="mono">{infos ? `${hypeText(totals.hype + totals.coins)} HYPE` : chain ? `${hypeText(totals.hype)}+ HYPE` : '…'}</span>{hypeUsd > 0 && infos && <span className="muted pf-usd">{usd((totals.hype + totals.coins) * hypeUsd)}</span>}</div>
         <div className="tk-stat"><span className="secondary">In coins</span><span className="mono">{infos ? `${hypeText(totals.coins)} HYPE` : '…'}</span></div>
-        <div className="tk-stat"><span className="secondary">HYPE</span><span className="mono">{infos ? hypeText(totals.hype) : '…'}</span></div>
+        <div className="tk-stat"><span className="secondary">HYPE</span><span className="mono">{chain || infos ? `${hypeText(totals.hype)} HYPE` : '…'}</span>{hypeUsd > 0 && <span className="muted pf-usd">{usd(totals.hype * hypeUsd)}</span>}</div>
         <div className="tk-stat"><span className="secondary">Profit and loss</span><span className={`mono ${tone(infos ? totals.pnl : null)}`}>{infos ? `${signed(totals.pnl)} HYPE` : '…'}</span><span className="muted pf-usd">{infos ? `${signed(totals.realized)} taken` : ''}</span></div>
+      </div>
+
+      <div className="card table pf-wallets">
+        <div className="table-row table-headrow">
+          <span>Wallet</span>
+          <span className="num">HYPE</span>
+          <span className="num">In coins</span>
+        </div>
+        {wallets.map((w, i) => (
+          <div key={w.address} className="table-row">
+            <span className="pf-wallet"><b>{w.label}</b><span className="mono muted">{w.address.slice(0, 6)}…{w.address.slice(-4)}</span></span>
+            <span className="mono num">{perWallet[i]!.hype === null ? '…' : hypeText(perWallet[i]!.hype!)}</span>
+            <span className="mono num muted">{perWallet[i]!.coins === null ? '…' : hypeText(perWallet[i]!.coins!)}</span>
+          </div>
+        ))}
       </div>
 
       <div className="card table pf-table">
@@ -123,8 +154,8 @@ export function Portfolio({ engine, open }: { engine: Engine; open: (token: Addr
           <span className="num">Cost</span>
           <span className="num">Profit</span>
         </div>
-        {infos === null && <p className="note tk-loading">Reading your wallets…</p>}
-        {infos && shown.length === 0 && <p className="note tk-loading">No coins in your wallets yet. Buy on the Tokens page or launch one.</p>}
+        {infos === null && <p className="note tk-loading">Reading your coins from Agora…</p>}
+        {infos && !loading && shown.length === 0 && <p className="note tk-loading">No coins in your wallets yet. Buy on the Tokens page or launch one.</p>}
         {shown.map((p) => {
           const pct = p.costHype && p.costHype > 0 && p.pnlHype !== null ? (p.pnlHype / p.costHype) * 100 : null;
           return (
@@ -144,7 +175,7 @@ export function Portfolio({ engine, open }: { engine: Engine; open: (token: Addr
       <div className="pf-foot">
         {hidden > 0 && <button type="button" className="link-btn" onClick={() => setHideDust(false)}>Show {hidden} tiny holding{hidden === 1 ? '' : 's'}</button>}
         {!hideDust && <button type="button" className="link-btn" onClick={() => setHideDust(true)}>Hide tiny holdings</button>}
-        <span className="note">{missing ? `${missing} wallet${missing === 1 ? '' : 's'} didn't load (the feed was busy); they'll update on the next refresh. ` : ''}Values and profit from <a href="https://www.agoradex.app" target="_blank" rel="noreferrer">Agora</a>{updated ? `, updated ${new Date(updated).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : ''}</span>
+        <span className="note">{missing && !loading ? `${missing} wallet${missing === 1 ? '' : 's'} didn't load (the feed was busy); they'll update on the next refresh. ` : ''}Values and profit from <a href="https://www.agoradex.app" target="_blank" rel="noreferrer">Agora</a>{updated ? `, updated ${new Date(updated).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : ''}</span>
       </div>
     </div>
   );

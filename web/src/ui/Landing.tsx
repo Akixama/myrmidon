@@ -50,14 +50,14 @@ export function Landing() {
   return (
     <div className="landing">
       <header className="nav">
-        <a href="#/" aria-label="Myrimdon home">
+        <a href="/" aria-label="Myrimdon home">
           <Logo />
         </a>
         <nav className="nav-links">
           <a href="#how">How it works</a>
           <a href="#safety">Safety</a>
         </nav>
-        <a className="btn btn-primary" href="#/app?connect">
+        <a className="btn btn-primary" href="/app?connect">
           Connect
         </a>
       </header>
@@ -69,7 +69,7 @@ export function Landing() {
             Pick one of eight Elysium launchpads. Your token, the dev buy and up to nine wallet buys land in one transaction, before anyone else can trade. Keys stay in your browser.
           </p>
           <div className="hero-actions">
-            <a className="btn btn-primary btn-lg" href="#/app">
+            <a className="btn btn-primary btn-lg" href="/app">
               Open app <ArrowRight size={16} strokeWidth={1.5} />
             </a>
             <a className="btn btn-secondary btn-lg" href="#how">
@@ -145,7 +145,7 @@ export function Landing() {
 
       <section className="section closing">
         <h2>Your rank is waiting</h2>
-        <a className="btn btn-primary btn-lg" href="#/app">
+        <a className="btn btn-primary btn-lg" href="/app">
           Open app <ArrowRight size={16} strokeWidth={1.5} />
         </a>
       </section>

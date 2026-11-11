@@ -10,8 +10,8 @@ import { Vault, unlockMessage, type StoredLaunch, type TakeProfitOrder } from '.
 import { CopyText, Logo, RankList, blockFmt, hype, pctText, short } from './parts';
 import { TokenList, TokenPage } from './Tokens';
 import { Portfolio } from './Portfolio';
+import { go, pageOf, pathOf, useLocation, type Page } from '../route';
 
-type Page = { name: 'new' } | { name: 'tokens' } | { name: 'portfolio' } | { name: 'token'; address: Address; quick?: string } | { name: 'launches' } | { name: 'launch'; id: string } | { name: 'wallet' };
 
 const errText = (e: unknown) => {
   const x = e as { shortMessage?: string; message?: string };
@@ -156,8 +156,8 @@ function Gate({ onReady }: { onReady: (e: Engine) => void }) {
 
   // Auto-connect when arriving from the site's Connect button.
   useEffect(() => {
-    if (hasWallet && window.location.hash.includes('connect')) {
-      window.history.replaceState(null, '', '#/app');
+    if (hasWallet && new URLSearchParams(window.location.search).has('connect')) {
+      window.history.replaceState(null, '', window.location.pathname);
       void connect();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -203,7 +203,7 @@ function Gate({ onReady }: { onReady: (e: Engine) => void }) {
   return (
     <div className="gate">
       <header className="gate-top">
-        <a href="#/" className="gate-logo-inline">
+        <a href="/" className="gate-logo-inline">
           <Logo />
         </a>
         <button className="btn btn-primary" disabled={busy || !hasWallet} onClick={() => void connect()}>
@@ -296,7 +296,13 @@ function Gate({ onReady }: { onReady: (e: Engine) => void }) {
 // ---------------------------------------------------------------------------
 
 function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
-  const [page, setPage] = useState<Page>(() => (engine.launches().length ? { name: 'launches' } : { name: 'new' }));
+  // The page comes from the address bar (/tokens, /portfolio, ...); /app opens your launches, or a new one.
+  const loc = useLocation();
+  const page: Page = pageOf(loc.path, loc.search) ?? (engine.launches().length ? { name: 'launches' } : { name: 'new' });
+  useEffect(() => {
+    if (!pageOf(loc.path, loc.search)) go(pathOf(page), true);
+  }, [loc.path]); // eslint-disable-line react-hooks/exhaustive-deps
+  const setPage = (p: Page) => go(pathOf(p));
   const [balance, setBalance] = useState<bigint | null>(null);
   const [mainBalance, setMainBalance] = useState<bigint | null>(null);
   const [, bump] = useState(0);
@@ -323,43 +329,36 @@ function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
 
   return (
     <div className="shell">
-      <aside className="sidebar">
-        <a href="#/" className="side-logo">
+      <header className="topbar">
+        <a href="/" className="top-logo" aria-label="Myrimdon home">
           <Logo />
         </a>
-        <nav className="side-nav">
+        <nav className="top-nav" aria-label="Pages">
           {nav.map((n) => (
-            <button key={n.key} className={`side-row${active === n.key ? ' active' : ''}`} onClick={() => setPage({ name: n.key } as Page)}>
+            <a key={n.key} href={pathOf({ name: n.key } as Page)} className={`top-link${active === n.key ? ' active' : ''}`} aria-current={active === n.key ? 'page' : undefined}>
               {n.icon}
               <span>{n.label}</span>
-              {n.meta && <span className="mono muted side-meta">{n.meta}</span>}
-            </button>
+              {n.meta && <span className="mono muted top-meta">{n.meta}</span>}
+            </a>
           ))}
         </nav>
-        <div className="side-foot">
-          <div className="secondary" style={{ fontSize: 13 }}>
-            Your wallet
-          </div>
-          <CopyText text={engine.payout} />
-          <div className="mono" style={{ fontSize: 15, padding: '0 8px' }}>
-            {mainBalance === null ? '…' : hype(mainBalance)} <span className="muted">HYPE</span>
-          </div>
-          <div className="side-launch-wallet muted" title={`Launch wallet ${engine.dev.address}`}>
-            Launch wallet <span className="mono">{short(engine.dev.address)}</span> · <span className="mono">{balance === null ? '…' : hype(balance)}</span>
-          </div>
-          <button className="btn btn-ghost" style={{ justifyContent: 'flex-start' }} onClick={onLock}>
-            <LogOut size={16} strokeWidth={1.5} /> Disconnect
+        <div className="top-right">
+          <a href="/wallet" className="top-balance" title={`Your wallet ${hype(mainBalance ?? 0n)} HYPE · Launch wallet ${short(engine.dev.address)} ${balance === null ? '…' : hype(balance)} HYPE`}>
+            <Wallet size={16} strokeWidth={1.5} />
+            <span className="mono">{mainBalance === null ? '…' : hype(mainBalance, 3)}</span>
+            <span className="muted">HYPE</span>
+            <span className="top-balance-launch muted">
+              Launch <span className="mono">{balance === null ? '…' : hype(balance, 3)}</span>
+            </span>
+          </a>
+          <AccountChip account={engine.vault.account} />
+          <button className="btn btn-secondary top-disconnect" onClick={onLock} title="Disconnect">
+            <LogOut size={16} strokeWidth={1.5} />
+            <span>Disconnect</span>
           </button>
         </div>
-      </aside>
+      </header>
       <main className="main">
-        <div className="app-top">
-          <span className="account-chip" title={engine.vault.account}>
-            <i />
-            <span className="mono">{short(engine.vault.account)}</span>
-          </span>
-          <button className="btn btn-secondary" onClick={onLock}>Disconnect</button>
-        </div>
         {page.name === 'new' && <NewLaunch engine={engine} balance={balance} mainBalance={mainBalance} onLaunched={(id) => (refresh(), setPage({ name: 'launch', id }))} goWallet={() => setPage({ name: 'wallet' })} />}
         {page.name === 'portfolio' && (
           <Portfolio
@@ -410,6 +409,27 @@ function OwnSell({ engine, l, onDone }: { engine: Engine; l: StoredLaunch; onDon
       {msg && <p className={msg.ok ? 'note' : 'error'}>{msg.text}{msg.hash && <> <a href={txUrl(msg.hash)} target="_blank" rel="noreferrer">View</a></>}</p>}
       <hr className="hairline" />
     </div>
+  );
+}
+
+/** Your connected account; click to copy its address. */
+function AccountChip({ account }: { account: Address }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      type="button"
+      className="account-chip"
+      title={`${account} (copy)`}
+      onClick={() => {
+        void navigator.clipboard.writeText(account);
+        setDone(true);
+        setTimeout(() => setDone(false), 1400);
+      }}
+    >
+      <i />
+      <span className="mono">{short(account)}</span>
+      {done ? <Check size={14} strokeWidth={1.5} /> : <Copy size={14} strokeWidth={1.5} className="muted" />}
+    </button>
   );
 }
 
