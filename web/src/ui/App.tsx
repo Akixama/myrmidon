@@ -369,6 +369,38 @@ function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
   );
 }
 
+/** Selling what your connected wallet bought: approved in your wallet, HYPE straight back to it. */
+function OwnSell({ engine, l, onDone }: { engine: Engine; l: StoredLaunch; onDone: () => void }) {
+  const [busy, setBusy] = useState<number | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string; hash?: Hex } | null>(null);
+  const sell = async (pct: number) => {
+    setBusy(pct);
+    setMsg(null);
+    try {
+      const r = await engine.sellOwn(l, pct);
+      setMsg({ ok: true, text: `Sold ${pct}% from your wallet for about ${hype(r.received)} HYPE`, hash: r.hash });
+      onDone();
+    } catch (e) {
+      setMsg({ ok: false, text: errText(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="own-sell">
+      <h2>Your wallet</h2>
+      <p className="note">Sell what your connected wallet holds. Your wallet asks to approve it, and the HYPE goes straight back to it. Through Agora's route, which takes 0.5%</p>
+      <div className="fee-presets own-sell-row" role="group" aria-label="Sell from your wallet">
+        {[25, 50, 100].map((pct) => (
+          <button key={pct} type="button" className="fee-preset" disabled={busy !== null} onClick={() => void sell(pct)}>{busy === pct ? 'Approve…' : `${pct}%`}</button>
+        ))}
+      </div>
+      {msg && <p className={msg.ok ? 'note' : 'error'}>{msg.text}{msg.hash && <> <a href={txUrl(msg.hash)} target="_blank" rel="noreferrer">View</a></>}</p>}
+      <hr className="hairline" />
+    </div>
+  );
+}
+
 function PageHead({ title, sub, right }: { title: string; sub?: ReactNode; right?: ReactNode }) {
   return (
     <div className="page-head">
@@ -1073,6 +1105,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
           </section>
 
           <section className="card actions">
+            {l.ownWallet && <OwnSell engine={engine} l={l} onDone={() => { onChange(); }} />}
             <h2>Sell tokens</h2>
             <p className="note">Pick the wallets to sell from. The dev wallet is off unless you tick it. Every sale pays your connected wallet.</p>
             <div className="sell-wallet-list">

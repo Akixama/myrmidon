@@ -1598,3 +1598,6 @@ a.tk-row:hover { background: rgba(239, 233, 222, 0.03); }
   .tk-pads::-webkit-scrollbar { display: none; }
   .tk-pad { flex: none; }
 }
+.own-sell { display: grid; gap: 8px; margin-bottom: 8px; }
+.own-sell .note { margin: 0; }
+.own-sell-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }

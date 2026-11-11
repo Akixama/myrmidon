@@ -24,7 +24,9 @@ for (const addr of (process.env.TOKENS ?? '').split(',')) {
   const ids = process.env.POOL ? [process.env.POOL] : t.pools.map((p) => p.pool);
   const info = { token: t.address, name: t.name, symbol: t.symbol, image: '', launchpad: t.launchpad, venue: t.launchpad, poolIds: ids };
   const t0 = Date.now();
-  const p = await e.previewBuy(info, wallets.map((w, i) => ({ address: w.address, amount: parseEther(['0.3', '0.2', '0.1'][i]) })), process.env.MODE ?? 'bundle');
+  const picks = wallets.map((w, i) => ({ address: w.address, amount: parseEther(['0.3', '0.2', '0.1'][i]) }));
+  if (process.env.OWN) picks[0] = { address: payout, amount: parseEther('0.3') }; // the connected wallet instead of the dev wallet
+  const p = await e.previewBuy(info, picks, process.env.MODE ?? 'bundle');
   console.log('preview ms', Date.now() - t0, 'route', p.route, p.venue, 'feeBps', p.routeFeeBps, 'pool', p.pool, 'gas', p.gasUnits, 'fee', formatEther(p.fee), 'pcts', p.wallets.map((w) => w.pct));
   const id = p.pool ? keccak256(encodeAbiParameters(parseAbiParameters('address,address,uint24,int24,address'), ['0x0000000000000000000000000000000000000000', t.address, p.pool.fee, p.pool.tickSpacing, p.pool.hooks])) : 'agora route';
   console.log('best pool id', id);
@@ -33,7 +35,8 @@ for (const addr of (process.env.TOKENS ?? '').split(',')) {
   const rec = res.launch;
   console.log('mode', p.mode, 'failed', res.failed, 'short', p.walletShort.map(String), 'buyGas', p.buyGas);
   if (p.mode === 'separate') { const hs = rec.separateBuyHashes; console.log('separate hashes', hs?.length, 'blocks', rec.separateBuyBlocks); }
-  const bals = await Promise.all(wallets.map((w) => client.readContract({ address: t.address, abi: [{ type: 'function', name: 'balanceOf', stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'uint256' }] }], functionName: 'balanceOf', args: [w.address] })));
+  const holders = process.env.OWN ? [payout, wallets[1].address, wallets[2].address] : wallets.map((w) => w.address);
+  const bals = await Promise.all(holders.map((w) => client.readContract({ address: t.address, abi: [{ type: 'function', name: 'balanceOf', stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'uint256' }] }], functionName: 'balanceOf', args: [w] })));
   console.log('got', bals.map(String), 'expected', p.wallets.map((w) => String(w.out)), 'floor', p.wallets.map((w) => String(w.minOut)));
   bals.forEach((b, i) => assert.ok(b > 0n, 'wallet ' + i + ' got its tokens'));
   console.log('bought, balances', bals.map(String), 'record wallets', rec.wallets.length, 'bought', rec.bought);

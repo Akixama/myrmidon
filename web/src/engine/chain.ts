@@ -118,6 +118,11 @@ export function watchAccounts(onChange: () => void): () => void {
 }
 
 export async function fundFromInjected(to: Address, value: bigint): Promise<Hex> {
+  return sendFromInjected({ to, value });
+}
+
+/** Sends a transaction from the connected browser wallet (it asks for approval), on Elysium. */
+export async function sendFromInjected(tx: { to: Address; value?: bigint; data?: Hex }): Promise<Hex> {
   const eth = window.ethereum;
   if (!eth) throw new Error('No browser wallet found');
   const w = createWalletClient({ chain: elysium, transport: custom(eth) });
@@ -131,5 +136,5 @@ export async function fundFromInjected(to: Address, value: bigint): Promise<Hex>
       params: [{ chainId: numberToHex(elysium.id), chainName: 'Elysium', nativeCurrency: elysium.nativeCurrency, rpcUrls: rpcs, blockExplorerUrls: [EXPLORER] }],
     });
   }
-  return w.sendTransaction({ account: from, to, value });
+  return w.sendTransaction({ account: from, to: tx.to, value: tx.value ?? 0n, data: tx.data });
 }

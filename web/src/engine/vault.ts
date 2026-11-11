@@ -55,6 +55,7 @@ export interface StoredLaunch {
   pool?: Pool; // the HYPE pool it was bought through (launches use their launchpad's pool)
   venue?: string; // where it was launched, as Agora names it
   route?: 'pool' | 'agora'; // agora: bought and sold through Agora's route (other launchpads' pools)
+  ownWallet?: boolean; // your connected wallet bought some too (it sells it from your wallet)
 }
 
 /** A wallet the user keeps here: made by Myrimdon or imported by private key. */

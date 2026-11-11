@@ -535,9 +535,10 @@ const QUICK = ['0.1', '0.25', '0.5', '1'];
 function BuyPanel({ engine, t, onBought, quick }: { engine: Engine; t: MarketToken; onBought: (id: string) => void; quick?: string }) {
   const dev = engine.dev.address;
   const wallets = useMemo(() => {
+    // Your connected wallet first (it buys straight into MetaMask), then Myrimdon's launch wallet and the rest.
     const all = engine.wallets();
     const d = all.find((w) => w.address === dev);
-    return [...(d ? [{ ...d, label: 'Dev wallet' }] : []), ...all.filter((w) => w.address !== dev)];
+    return [{ address: engine.payout, label: 'Your wallet' }, ...(d ? [{ address: d.address, label: 'Launch wallet' }] : []), ...all.filter((w) => w.address !== dev).map((w) => ({ address: w.address, label: w.label }))];
   }, [engine, dev]);
   const [picked, setPicked] = useState<Address[]>(() => (wallets[0] ? [wallets[0].address] : []));
   const [mode, setMode] = useState<BuyMode>('bundle');
@@ -630,7 +631,7 @@ function BuyPanel({ engine, t, onBought, quick }: { engine: Engine; t: MarketTok
         <button className={mode === 'separate' ? 'on' : ''} onClick={() => setMode('separate')}>Separate buys</button>
       </div>
       <p className="note">
-        {mode === 'bundle' ? 'Your dev wallet buys for all of them at once' : "Each wallet buys on its own. Post your team's wallets"}
+        {mode === 'bundle' ? 'One transaction from the launch wallet, paid from your wallet in one approval. Tokens go straight to each wallet' : "Each wallet buys on its own; your wallet's buy is approved in your wallet. Post your team's wallets"}
         {mode === 'separate' && picked.length > 0 && (
           <> · <button type="button" className="link-btn" onClick={() => { void navigator.clipboard.writeText(picked.join('\n')).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}>{copied ? 'Copied' : 'Copy addresses'}</button></>
         )}
@@ -649,7 +650,7 @@ function BuyPanel({ engine, t, onBought, quick }: { engine: Engine; t: MarketTok
           </button>
         ))}
       </div>
-      {wallets.length < 2 && <p className="note">Add wallets on the Wallet page to buy with more than one.</p>}
+      {wallets.length < 3 && <p className="note">Add wallets on the Wallet page to buy with more of them.</p>}
       <div className="tk-amount-head">
         <span>{same ? 'HYPE per wallet' : 'HYPE for each wallet'}</span>
         {picked.length > 1 && <button type="button" className="link-btn" onClick={() => setSame((v) => !v)}>{same ? 'Set each' : 'Same for all'}</button>}
@@ -696,8 +697,8 @@ function BuyPanel({ engine, t, onBought, quick }: { engine: Engine; t: MarketTok
             {preview.mode === 'separate'
               ? `Every buy has a 5% price floor. Wallets pay their own buy and gas${preview.walletShort.some((x) => x > 0n) ? ', and your dev wallet tops up the ones that are short first' : ''}`
               : preview.route === 'agora'
-                ? 'Your dev wallet buys, then passes each wallet its share, set 2% under the quote; the rest stays in the dev wallet'
-                : 'Every buy has a 5% price floor. Charts show one buy from your dev wallet'}
+                ? 'The launch wallet buys, then passes each wallet its share, set 2% under the quote; the rest stays in the launch wallet'
+                : 'Every buy has a 5% price floor. Charts show one buy from the launch wallet'}
           </p>
         </>
       )}

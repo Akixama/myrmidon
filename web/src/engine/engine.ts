@@ -24,11 +24,12 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { launchGas } from '@core/deploy';
 import { deadlineIn, decodeExecute, encodeExecute, encodeKitLaunch, encodeSellAll, encodeSweepFor, encodeWalletBuy, kitAbi, kitCode, signController, type LaunchPlan, type Pool, type SellLeg } from '@core/kit';
 import { encodeAscendLaunch, encodeBoxaLaunch, encodeOwnRouterBuy, DEV_BUY_BY_SWAP, encodeZyoraLaunch, OWN_ROUTER, encodeElysPumpLaunch, encodeKleosLaunch, encodePerpMeLaunch, encodePangeaLaunch, encodeLaunch, kleosTermsAbi, KLEOS_LAUNCHPAD, PANGEA_LAUNCHPAD, pangeaAbi, pangeaMetadataUri, minePangeaSalt, launchpadFor, newSalt, type LaunchpadId, type TokenInfo } from '@core/launchpad';
-import { bundleAuthorizations, client, elysium, logsClient, ensureKitDeployed, sendAsKit, walletFor, type FeeOverride } from './chain';
+import { bundleAuthorizations, client, elysium, logsClient, sendFromInjected, ensureKitDeployed, sendAsKit, walletFor, type FeeOverride } from './chain';
 import type { SavedWallet, StoredLaunch, Vault } from './vault';
 import { AGORA_ROUTER, routeQuote, type RouteQuote } from './agora';
 
 const erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'function totalSupply() view returns (uint256)']);
+const allowanceAbi = parseAbi(['function allowance(address owner, address spender) view returns (uint256)']);
 const erc20Meta = parseAbi(['function decimals() view returns (uint8)', 'function approve(address spender, uint256 amount) returns (bool)']);
 const initializeEvent = parseAbiItem('event Initialize(bytes32 indexed id, address indexed currency0, address indexed currency1, uint24 fee, int24 tickSpacing, address hooks, uint160 sqrtPriceX96, int24 tick)');
 
@@ -542,13 +543,13 @@ export class Engine {
   async state(l: StoredLaunch): Promise<LaunchState> {
     if (!l.token) return { holdings: [], totalPct: 0, sellAllQuote: null };
     const token = l.token;
-    const addrs = [l.dev!, ...l.wallets.map((w) => w.address)];
+    const addrs = [l.dev!, ...l.wallets.map((w) => w.address), ...(l.ownWallet ? [this.payout] : [])];
     const [supply, ...bals] = await Promise.all([
       client.readContract({ address: token, abi: erc20, functionName: 'totalSupply' }),
       ...addrs.map((a) => client.readContract({ address: token, abi: erc20, functionName: 'balanceOf', args: [a] })),
     ]);
     const saved = new Map(this.vault.data.wallets.map((w) => [w.address.toLowerCase(), w.label]));
-    const holdings = addrs.map((address, i) => ({ address, label: i === 0 ? 'Dev wallet' : l.bought ? saved.get(address.toLowerCase()) ?? `Wallet ${i}` : `Wallet ${i}`, tokens: bals[i]!, pct: pctOf(bals[i]!, supply) }));
+    const holdings = addrs.map((address, i) => ({ address, label: address === this.payout && l.ownWallet ? 'Your wallet' : i === 0 ? (l.bought ? 'Launch wallet' : 'Dev wallet') : l.bought ? saved.get(address.toLowerCase()) ?? `Wallet ${i}` : `Wallet ${i}`, tokens: bals[i]!, pct: pctOf(bals[i]!, supply) }));
     let sellAllQuote: bigint | null = null;
     try {
       sellAllQuote = await this.quoteSell(l, 100);
@@ -676,6 +677,36 @@ export class Engine {
     return amount;
   }
 
+  /**
+   * Sells `pct`% of the coin your connected wallet holds, through Agora's route, approved in your
+   * wallet (an approval first if the router can't spend the coin yet). The HYPE stays in your wallet.
+   */
+  async sellOwn(l: StoredLaunch, pct: number): Promise<{ hash: Hex; received: bigint }> {
+    return this.exclusive(async () => {
+      if (![25, 50, 100].includes(pct)) throw new Error('Choose 25%, 50% or 100%');
+      const token = l.token!;
+      const me = this.payout;
+      const bal = await client.readContract({ address: token, abi: erc20, functionName: 'balanceOf', args: [me] });
+      const amount = (bal * BigInt(pct)) / 100n;
+      if (amount <= 0n) throw new Error('Your wallet holds none of this coin');
+      const decimals = await client.readContract({ address: token, abi: erc20Meta, functionName: 'decimals' });
+      const q = await routeQuote({ token, side: 'sell', amount: formatUnits(amount, decimals), recipient: me, wallet: me, slippageBps: SLIPPAGE_BPS });
+      const router = getAddress(AGORA_ROUTER);
+      const allowance = await client.readContract({ address: token, abi: allowanceAbi, functionName: 'allowance', args: [me, router] });
+      if (allowance < amount) {
+        const ah = await sendFromInjected({ to: token, data: encodeFunctionData({ abi: erc20Meta, functionName: 'approve', args: [router, amount] }) });
+        const ar = await client.waitForTransactionReceipt({ hash: ah, timeout: 120_000 });
+        if (ar.status !== 'success') throw new Error('The approval did not go through. Nothing was sold');
+      }
+      const before = await this.balance(me);
+      const hash = await sendFromInjected({ to: router, data: q.transaction!.data });
+      const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
+      if (r.status !== 'success') throw new Error('The sale did not go through. The price moved more than 5%, and nothing was sold');
+      const after = await this.balance(me);
+      return { hash, received: after + r.gasUsed * r.effectiveGasPrice - before };
+    });
+  }
+
   /** Moves every bundle wallet's tokens and HYPE back to the dev wallet that launched. */
   async collect(l: StoredLaunch): Promise<Hex> {
     return this.exclusive(async () => {
@@ -726,8 +757,8 @@ export class Engine {
     if (picks.length > MAX_BUY_WALLETS) throw new Error(`Buy with ${MAX_BUY_WALLETS} wallets at most`);
     if (new Set(picks.map((p) => p.address.toLowerCase())).size !== picks.length) throw new Error('Each wallet can only be picked once');
     if (picks.some((p) => p.amount <= 0n)) throw new Error('Enter an amount for every wallet');
-    const saved = new Set(this.vault.data.wallets.map((w) => w.address.toLowerCase()));
-    if (picks.some((p) => !saved.has(p.address.toLowerCase()))) throw new Error('Buy only with wallets saved here');
+    const saved = new Set([...this.vault.data.wallets.map((w) => w.address.toLowerCase()), this.payout.toLowerCase()]);
+    if (picks.some((p) => !saved.has(p.address.toLowerCase()))) throw new Error('Buy only with your wallet or wallets saved here');
     const token = getAddress(info.token);
     const dev = this.dev.address;
     const spend = picks.reduce((a, p) => a + p.amount, 0n);
@@ -778,7 +809,8 @@ export class Engine {
       const sepMax = separateMaxFee(fees);
       const bals = await Promise.all(picks.map((p) => this.balance(p.address)));
       walletShort = picks.map((p, i) => {
-        if (p.address.toLowerCase() === dev.toLowerCase()) return 0n;
+        // The dev wallet pays its own; your connected wallet sends and pays its own buy.
+        if (p.address.toLowerCase() === dev.toLowerCase() || p.address.toLowerCase() === this.payout.toLowerCase()) return 0n;
         const need = p.amount + buyGas * sepMax;
         return need > bals[i]! ? need - bals[i]! : 0n;
       });
@@ -788,7 +820,8 @@ export class Engine {
       const devPick = picks.find((p) => p.address.toLowerCase() === dev.toLowerCase());
       devNeeded = fee + walletShort.reduce((a, b) => a + b, 0n) + gasUnits * maxFee + (devPick ? devPick.amount + buyGas * sepMax : 0n);
     }
-    const labels = new Map(this.vault.data.wallets.map((w) => [w.address.toLowerCase(), w.address.toLowerCase() === dev.toLowerCase() ? 'Dev wallet' : w.label]));
+    const labels = new Map(this.vault.data.wallets.map((w) => [w.address.toLowerCase(), w.address.toLowerCase() === dev.toLowerCase() ? 'Launch wallet' : w.label]));
+    labels.set(this.payout.toLowerCase(), 'Your wallet');
     return {
       info: { ...info, token },
       route: best.route,
@@ -877,7 +910,8 @@ export class Engine {
       if (dev.address !== p.dev) throw new Error('The dev wallet changed since this preview. Preview again');
       await ensureKitDeployed(dev);
       const keys = new Map(this.vault.data.wallets.map((w) => [w.address.toLowerCase(), w.key]));
-      const others = p.wallets.filter((w) => w.address.toLowerCase() !== dev.address.toLowerCase());
+      const own = (a: Address) => a.toLowerCase() === this.payout.toLowerCase();
+      const others = p.wallets.filter((w) => w.address.toLowerCase() !== dev.address.toLowerCase() && !own(w.address));
       const signed = await Promise.all(others.map(async (w) => {
         const key = keys.get(w.address.toLowerCase());
         if (!key) throw new Error(`${w.label} is no longer saved here`);
@@ -903,7 +937,11 @@ export class Engine {
         const fees = await client.estimateFeesPerGas();
         const maxFeePerGas = separateMaxFee(fees);
         const maxPriorityFeePerGas = (fees.maxPriorityFeePerGas ?? 0n) * 2n + 1n;
+        // Your connected wallet's own buy is approved in your wallet first; the others go out right after.
+        const ownIdx = p.wallets.findIndex((w) => own(w.address));
+        const ownHash = ownIdx >= 0 ? await sendFromInjected({ to: legs[ownIdx]!.target, value: legs[ownIdx]!.value, data: legs[ownIdx]!.data }) : null;
         const raws = await Promise.all(p.wallets.map(async (w, i) => {
+          if (i === ownIdx) return null;
           const key = keys.get(w.address.toLowerCase());
           if (!key) throw new Error(`${w.label} is no longer saved here`);
           const account = privateKeyToAccount(key);
@@ -912,7 +950,7 @@ export class Engine {
           return account.signTransaction({ chainId: elysium.id, type: 'eip1559', to: leg.target, value: leg.value, data: leg.data, nonce, gas: p.buyGas, maxFeePerGas, maxPriorityFeePerGas });
         }));
         // A send error can mean the RPC lost its reply after taking the transaction: keep its hash and wait for it.
-        const hashes = await Promise.all(raws.map((raw) => client.sendRawTransaction({ serializedTransaction: raw }).catch(() => keccak256(raw))));
+        const hashes = await Promise.all(raws.map((raw, i) => (raw === null ? Promise.resolve(ownHash!) : client.sendRawTransaction({ serializedTransaction: raw }).catch(() => keccak256(raw)))));
         onSent?.(hashes[0]!);
         const receipts = await Promise.all(hashes.map((h) => client.waitForTransactionReceipt({ hash: h, timeout: 120_000 }).then((r) => (r.status === 'success' ? r : null), () => null)));
         receipts.forEach((r, i) => { if (!r) failed.push(p.wallets[i]!.label); });
@@ -940,6 +978,7 @@ export class Engine {
         await this.vault.update(() => {
           for (const w of signed) if (!existing.wallets.some((x) => x.address === w.address)) existing.wallets.push(w);
           // Keep a direct pool once known: it sells without the route's fee.
+          if (p.wallets.some((w) => own(w.address))) existing.ownWallet = true;
           if (p.route === 'pool') { existing.pool = p.pool; existing.route = 'pool'; }
           else if (!existing.pool) existing.route = 'agora';
         });
@@ -968,6 +1007,7 @@ export class Engine {
         bought: true,
         pool: p.pool,
         route: p.route,
+        ownWallet: p.wallets.some((w) => own(w.address)) || undefined,
       };
       await this.vault.update((v) => v.launches.push(record));
       return { launch: record, failed };
