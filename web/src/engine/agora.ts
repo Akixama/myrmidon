@@ -67,7 +67,7 @@ export interface Holder {
   pnlPct: number | null;
 }
 
-export type Sort = 'new' | 'mcap';
+export type Sort = 'new' | 'mcap' | 'trending' | 'volume' | 'gainers' | 'trades';
 export type Range = '1h' | '24h' | '7d' | 'all';
 
 async function get<T>(path: string): Promise<T> {

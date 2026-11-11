@@ -1,6 +1,6 @@
 // Tokens: every coin on Elysium's launchpads (Agora's public feed), its chart, trades and
 // holders, and a buy from up to 10 of your wallets in one transaction.
-import { ArrowLeft, ArrowUpRight, Search, SlidersHorizontal } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, AtSign, Globe, Search, Send, SlidersHorizontal, Users, Zap } from 'lucide-react';
 import { createChart, ColorType, CrosshairMode, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatEther, parseEther, type Address, type Hex } from 'viem';
@@ -33,21 +33,23 @@ const errText = (e: unknown) => {
   return m.split('\n')[0]!.replace(/\.$/, '');
 };
 
-const PADS = ['montra', 'elyspump', 'kleos', 'perpme', 'pangea', 'ascend', 'volta', 'boxa', 'obol', 'eleos', 'evermor', 'stockium'] as const;
+const PADS = ['montra', 'elyspump', 'kleos', 'perpme', 'pangea', 'zyora', 'boxa', 'ascend', 'volta', 'obol', 'eleos', 'evermor', 'stockium'] as const;
+/** Launchpads with a logo in /launchpads (the ones Myrimdon launches on). */
+const PAD_LOGOS: Record<string, string> = { montra: 'montra.svg', elyspump: 'elyspump.png', kleos: 'kleos.png', perpme: 'perpme.png', pangea: 'pangea.png', zyora: 'zyora.png', boxa: 'boxa.png' };
 
-// ---- filters (run on the loaded coins: Agora's list has no filters of its own) ----
+// ---- filters: they run on the coins each column already has, so changing one costs no requests ----
 
-type Filters = { minMcap: string; maxMcap: string; minVol: string; maxAge: '' | '5m' | '1h' | '24h' | '7d'; minTrades: string };
-const NO_FILTERS: Filters = { minMcap: '', maxMcap: '', minVol: '', maxAge: '', minTrades: '' };
+type Filters = { minMcap: string; maxMcap: string; minVol: string; maxAge: '' | '5m' | '1h' | '24h' | '7d'; minTrades: string; hideCopies: boolean };
+const NO_FILTERS: Filters = { minMcap: '', maxMcap: '', minVol: '', maxAge: '', minTrades: '', hideCopies: true };
 const AGES = { '5m': 300, '1h': 3600, '24h': 86400, '7d': 604800 } as const;
-const FILTER_KEY = 'myrimdon.tokenFilters';
+const FILTER_KEY = 'myrimdon.tokenFilters.v2';
 /** "50k", "1.2m" or "2500" as a number; empty or unreadable is no limit. */
 const amountOf = (s: string): number | null => {
   const m = s.trim().toLowerCase().replace(/[$,\s]/g, '').match(/^(\d*\.?\d+)([kmb]?)$/);
   if (!m) return null;
   return Number(m[1]) * (m[2] === 'k' ? 1e3 : m[2] === 'm' ? 1e6 : m[2] === 'b' ? 1e9 : 1);
 };
-const filterCount = (f: Filters) => [f.minMcap, f.maxMcap, f.minVol, f.maxAge, f.minTrades].filter((x) => x && (x === f.maxAge || amountOf(x) !== null)).length;
+const filterCount = (f: Filters) => [f.minMcap, f.maxMcap, f.minVol, f.minTrades].filter((x) => amountOf(x) !== null).length + (f.maxAge ? 1 : 0);
 function passes(t: MarketToken, f: Filters, hypeUsd: number): boolean {
   const lo = amountOf(f.minMcap), hi = amountOf(f.maxMcap), vol = amountOf(f.minVol), trades = amountOf(f.minTrades);
   if (lo !== null && t.marketCapUsd < lo) return false;
@@ -57,6 +59,16 @@ function passes(t: MarketToken, f: Filters, hypeUsd: number): boolean {
   if (f.maxAge && (Date.now() - Date.parse(t.createdAt)) / 1000 > AGES[f.maxAge]) return false;
   return true;
 }
+/** The same name and ticker launched again and again: keep the first (the newest, or the biggest). */
+const withoutCopies = (rows: MarketToken[]) => {
+  const seen = new Set<string>();
+  return rows.filter((t) => {
+    const k = `${t.symbol.toLowerCase()}|${t.name.toLowerCase()}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+};
 const loadFilters = (): Filters => {
   try {
     return { ...NO_FILTERS, ...(JSON.parse(localStorage.getItem(FILTER_KEY) ?? '{}') as Partial<Filters>) };
@@ -64,6 +76,7 @@ const loadFilters = (): Filters => {
     return NO_FILTERS;
   }
 };
+const QUICK_KEY = 'myrimdon.quickBuy';
 
 function TokenIcon({ t, size = 32 }: { t: { image: string | null; symbol: string }; size?: number }) {
   const [broken, setBroken] = useState(false);
@@ -84,21 +97,27 @@ const tradesText = (n: number | undefined) => (!n ? '0' : n >= 5000 ? '5,000+' :
 const changeClass = (n: number | undefined) => (n === undefined || !Number.isFinite(n) || n === 0 ? 'muted' : n > 0 ? 'up' : 'down');
 
 // ---------------------------------------------------------------------------
-// The list
+// The board: New, Heating up and Runners, side by side
 // ---------------------------------------------------------------------------
 
-export function TokenList({ open }: { open: (address: Address) => void }) {
-  const [sort, setSort] = useState<Sort>('new');
+type ColumnDef = { id: 'new' | 'heating' | 'runners'; title: string; sort: Sort; every: number };
+// About 14 requests a minute in all, under Agora's 30 a minute for each visitor.
+const COLUMNS: ColumnDef[] = [
+  { id: 'new', title: 'New', sort: 'new', every: 8_000 },
+  { id: 'heating', title: 'Heating up', sort: 'trending', every: 15_000 },
+  { id: 'runners', title: 'Runners', sort: 'mcap', every: 30_000 },
+];
+
+export function TokenList({ open }: { open: (address: Address, quick?: string) => void }) {
   const [pad, setPad] = useState('');
   const [q, setQ] = useState('');
   const [query, setQuery] = useState('');
-  const [rows, setRows] = useState<MarketToken[] | null>(null);
-  const [total, setTotal] = useState(0);
-  const [hypeUsd, setHypeUsd] = useState(0);
-  const [limit, setLimit] = useState(50);
-  const [err, setErr] = useState('');
   const [filters, setFilters] = useState<Filters>(loadFilters);
   const [showFilters, setShowFilters] = useState(false);
+  const [tab, setTab] = useState<ColumnDef['id']>('new');
+  const [quick, setQuick] = useState(() => {
+    try { return localStorage.getItem(QUICK_KEY) || '0.1'; } catch { return '0.1'; }
+  });
   const active = filterCount(filters);
   const setFilter = <K extends keyof Filters>(k: K, v: Filters[K]) =>
     setFilters((f) => {
@@ -106,54 +125,30 @@ export function TokenList({ open }: { open: (address: Address) => void }) {
       try { localStorage.setItem(FILTER_KEY, JSON.stringify(next)); } catch { /* not kept */ }
       return next;
     });
+  const setQuickAmount = (v: string) => {
+    setQuick(v);
+    try { localStorage.setItem(QUICK_KEY, v); } catch { /* not kept */ }
+  };
 
   useEffect(() => {
-    const t = setTimeout(() => setQuery(q.trim()), 300);
+    const t = setTimeout(() => setQuery(q.trim()), 400);
     return () => clearTimeout(t);
   }, [q]);
 
-  const load = useCallback(async () => {
-    try {
-      // With filters on, look through the first 300 coins for this sort, then keep the ones that pass.
-      const pages = active ? [0, 100, 200] : [0];
-      const got = await Promise.all(pages.map((offset) => listTokens({ sort, launchpad: pad || undefined, q: query || undefined, limit: active ? 100 : limit, offset })));
-      const all = got.flatMap((r) => r.tokens);
-      const usdPer = got[0]!.hypeUsd;
-      const kept = active ? all.filter((t) => passes(t, filters, usdPer)) : all;
-      setRows(kept.slice(0, limit));
-      setTotal(active ? kept.length : got[0]!.total);
-      setHypeUsd(usdPer);
-      setErr('');
-    } catch (e) {
-      setErr(errText(e));
-    }
-  }, [sort, pad, query, limit, filters, active]);
-
-  useEffect(() => {
-    setRows(null);
-    void load();
-    const t = setInterval(() => void load(), 15_000);
-    return () => clearInterval(t);
-  }, [load]);
-
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>Tokens</h1>
-          <div className="secondary" style={{ marginTop: 4 }}>Every coin on Elysium's launchpads. Buy with up to {MAX_BUY_WALLETS} of your wallets at once</div>
-        </div>
-      </div>
-      <div className="tk-controls">
-        <div className="segmented tk-sort">
-          <button className={sort === 'new' ? 'on' : ''} onClick={() => setSort('new')}>New</button>
-          <button className={sort === 'mcap' ? 'on' : ''} onClick={() => setSort('mcap')}>Market cap</button>
-        </div>
+    <div className="page pulse-page">
+      <div className="pulse-bar">
+        <h1>Tokens</h1>
         <label className="tk-search">
           <Search size={16} strokeWidth={1.5} />
-          <input className="input" placeholder="Search name, symbol or address" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input className="input" placeholder="Search name, ticker or address" value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
-        <button className={`btn btn-secondary tk-filter-btn${active ? ' on' : ''}`} aria-expanded={showFilters} onClick={() => setShowFilters((v) => !v)}>
+        <label className="pulse-quick" title="Quick buy: opens the coin with this amount priced for your dev wallet">
+          <Zap size={14} strokeWidth={1.5} />
+          <input className="mono" inputMode="decimal" value={quick} onChange={(e) => setQuickAmount(e.target.value)} aria-label="Quick buy amount" />
+          <span className="muted">HYPE</span>
+        </label>
+        <button className={`btn btn-secondary tk-filter-btn${active || !filters.hideCopies ? ' on' : ''}`} aria-expanded={showFilters} onClick={() => setShowFilters((v) => !v)}>
           <SlidersHorizontal size={16} strokeWidth={1.5} /> Filters{active ? <span className="mono"> · {active}</span> : null}
         </button>
       </div>
@@ -172,52 +167,126 @@ export function TokenList({ open }: { open: (address: Address) => void }) {
             </div>
           </div>
           <div className="tk-filters-foot">
-            <span className="note">{active ? 'Looks through the first 300 coins for this sort and launchpad' : 'Amounts take k and m, like 50k or 1.2m'}</span>
-            {active > 0 && <button type="button" className="link-btn" onClick={() => { setFilters(NO_FILTERS); try { localStorage.removeItem(FILTER_KEY); } catch { /* fine */ } }}>Clear filters</button>}
+            <label className="tk-check"><input type="checkbox" checked={filters.hideCopies} onChange={(e) => setFilter('hideCopies', e.target.checked)} /> Hide copies of the same name</label>
+            <span className="note">Filters apply to each column's latest coins. Amounts take k and m, like 50k or 1.2m</span>
+            {(active > 0 || !filters.hideCopies) && <button type="button" className="link-btn" onClick={() => { setFilters(NO_FILTERS); try { localStorage.removeItem(FILTER_KEY); } catch { /* fine */ } }}>Clear filters</button>}
           </div>
         </div>
       )}
       <div className="tk-pads" role="group" aria-label="Launchpad">
         <button className="tk-pad" aria-pressed={pad === ''} onClick={() => setPad('')}>All</button>
         {PADS.map((p) => (
-          <button key={p} className="tk-pad" aria-pressed={pad === p} onClick={() => setPad(p)}>{LAUNCHPAD_LABELS[p]}</button>
+          <button key={p} className="tk-pad" aria-pressed={pad === p} onClick={() => setPad(p)}>{LAUNCHPAD_LABELS[p] ?? launchpadLabel(p)}</button>
         ))}
       </div>
-      {err && <div className="error" style={{ marginBottom: 12 }}>{err}</div>}
-      <div className="card table tk-table">
-        <div className="table-row table-headrow">
-          <span>Token</span>
-          <span>Launchpad</span>
-          <span>Age</span>
-          <span className="num">Market cap</span>
-          <span className="num">24h</span>
-          <span className="num">Volume 24h</span>
-          <span className="num">Trades</span>
+      <div className="segmented pulse-tabs" role="tablist">
+        {COLUMNS.map((c) => <button key={c.id} role="tab" aria-selected={tab === c.id} className={tab === c.id ? 'on' : ''} onClick={() => setTab(c.id)}>{c.title}</button>)}
+      </div>
+      <div className="pulse">
+        {COLUMNS.map((c) => (
+          <Column key={c.id} col={c} pad={pad} query={query} filters={filters} quick={quick} open={open} shown={tab === c.id} />
+        ))}
+      </div>
+      <p className="note" style={{ marginTop: 12 }}>Prices, charts and holders from <a href="https://www.agoradex.app" target="_blank" rel="noreferrer">Agora</a>'s public feed. Charts by <a href="https://www.tradingview.com" target="_blank" rel="noreferrer">TradingView</a></p>
+    </div>
+  );
+}
+
+function Column({ col, pad, query, filters, quick, open, shown }: { col: ColumnDef; pad: string; query: string; filters: Filters; quick: string; open: (a: Address, quick?: string) => void; shown: boolean }) {
+  const [rows, setRows] = useState<MarketToken[] | null>(null);
+  const [hypeUsd, setHypeUsd] = useState(0);
+  const [waiting, setWaiting] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const pausedRef = useRef(false);
+  const loadedRef = useRef(false);
+  pausedRef.current = paused;
+
+  useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    let wait = col.every;
+    setRows(null);
+    loadedRef.current = false;
+    const load = async () => {
+      // While the pointer rests on New, it holds still so a coin doesn't jump away from under it.
+      if (!pausedRef.current || !loadedRef.current) {
+        try {
+          const r = await listTokens({ sort: col.sort, launchpad: pad || undefined, q: query || undefined, limit: 60 });
+          if (!live) return;
+          setRows(r.tokens);
+          loadedRef.current = true;
+          setHypeUsd(r.hypeUsd);
+          setWaiting(false);
+          wait = col.every;
+        } catch {
+          // Rate limited or offline: keep what's shown and try again a little later.
+          if (!live) return;
+          setWaiting(true);
+          wait = Math.min(wait * 2, 60_000);
+        }
+      }
+      if (live) timer = setTimeout(load, wait);
+    };
+    void load();
+    return () => { live = false; clearTimeout(timer); };
+  }, [col, pad, query]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const list = useMemo(() => {
+    if (!rows) return null;
+    const kept = rows.filter((t) => passes(t, filters, hypeUsd));
+    return filters.hideCopies ? withoutCopies(kept) : kept;
+  }, [rows, filters, hypeUsd]);
+
+  return (
+    <section className={`pulse-col${shown ? ' shown' : ''}`} onMouseEnter={() => col.id === 'new' && setPaused(true)} onMouseLeave={() => setPaused(false)}>
+      <div className="pulse-col-head">
+        <h2>{col.title}</h2>
+        <span className="mono muted">{list ? list.length : '…'}</span>
+        {paused && <span className="pulse-paused">Paused</span>}
+        {waiting && <span className="pulse-paused">Waiting on the feed</span>}
+      </div>
+      <div className="pulse-list">
+        {list === null && <p className="note tk-list-note">Loading coins…</p>}
+        {list?.length === 0 && <p className="note tk-list-note">No coins match{filterCount(filters) ? ' these filters' : ''}</p>}
+        {list?.map((t) => <Card key={t.address} t={t} hypeUsd={hypeUsd} quick={quick} open={open} />)}
+      </div>
+    </section>
+  );
+}
+
+function Card({ t, hypeUsd, quick, open }: { t: MarketToken; hypeUsd: number; quick: string; open: (a: Address, quick?: string) => void }) {
+  const secs = (Date.now() - Date.parse(t.createdAt)) / 1000;
+  const sells = Math.max(0, (t.trades24h ?? 0) - (t.buys24h ?? 0));
+  const taxBps = Math.max(t.tax?.buy ?? 0, t.tax?.sell ?? 0);
+  const logo = PAD_LOGOS[t.launchpad];
+  return (
+    <div className="pulse-card" role="button" tabIndex={0} onClick={() => open(t.address)} onKeyDown={(e) => e.key === 'Enter' && open(t.address)}>
+      <span className="pulse-pic">
+        <TokenIcon t={t} size={56} />
+        <span className="pulse-pad" title={launchpadLabel(t.launchpad)}>{logo ? <img src={`/launchpads/${logo}`} alt="" /> : launchpadLabel(t.launchpad).slice(0, 1)}</span>
+      </span>
+      <div className="pulse-mid">
+        <div className="pulse-name"><b>{t.symbol}</b><span className="secondary">{t.name}</span></div>
+        <div className="pulse-meta">
+          <span className={`mono ${secs < 300 ? 'up' : 'muted'}`}>{age(t.createdAt)}</span>
+          {t.links?.x && <a href={t.links.x} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="X"><AtSign size={13} strokeWidth={1.5} /></a>}
+          {t.links?.website && <a href={t.links.website} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="Website"><Globe size={13} strokeWidth={1.5} /></a>}
+          {t.links?.telegram && <a href={t.links.telegram} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="Telegram"><Send size={13} strokeWidth={1.5} /></a>}
+          {(t.holders ?? 0) > 0 && <span className="pulse-holders" title="Holders"><Users size={13} strokeWidth={1.5} /> <span className="mono">{t.holders!.toLocaleString('en-US')}</span></span>}
+          {taxBps > 0 && <span className="mono muted" title="Tax">{taxBps / 100}%</span>}
         </div>
-        {rows === null && !err && <div className="tk-loading note">Loading coins…</div>}
-        {rows?.length === 0 && <div className="tk-loading note">No coins match</div>}
-        {rows?.map((t) => (
-          <button key={t.address} className="table-row" onClick={() => open(t.address)}>
-            <span className="tk-name">
-              <TokenIcon t={t} />
-              <span>
-                <b>${t.symbol}</b>
-                <span className="secondary">{t.name}</span>
-              </span>
-            </span>
-            <span className="secondary">{launchpadLabel(t.launchpad)}</span>
-            <span className="mono muted">{age(t.createdAt)}</span>
-            <span className="mono num">{usd(t.marketCapUsd)}</span>
-            <span className={`mono num ${changeClass(t.change?.['24h'])}`}>{pct(t.change?.['24h'])}</span>
-            <span className={`mono num ${zeroClass(t.volumeHype?.['24h'])}`}>{usd((t.volumeHype?.['24h'] ?? 0) * hypeUsd)}</span>
-            <span className="mono num muted">{tradesText(t.trades24h)}</span>
-          </button>
-        ))}
+        <div className="pulse-meta">
+          <span className="mono" title="Buys and sells, 24h"><span className="up">{t.buys24h ?? 0}</span><span className="muted">/</span><span className="down">{sells}</span></span>
+          <span className={`mono ${changeClass(t.change?.['24h'])}`}>{pct(t.change?.['24h'])}</span>
+        </div>
       </div>
-      {rows && rows.length < total && (
-        <button className="btn btn-secondary" style={{ marginTop: 16 }} onClick={() => setLimit((n) => n + 50)}>Show more</button>
-      )}
-      <p className="note" style={{ marginTop: 16 }}>Prices, charts and holders from <a href="https://www.agoradex.app" target="_blank" rel="noreferrer">Agora</a>'s public feed. Charts by <a href="https://www.tradingview.com" target="_blank" rel="noreferrer">TradingView</a></p>
+      <div className="pulse-right">
+        <span className="pulse-fig"><span className="muted">MC</span> <b className="mono">{usd(t.marketCapUsd)}</b></span>
+        <span className="pulse-fig"><span className="muted">V</span> <span className={`mono ${zeroClass(t.volumeHype?.['24h'])}`}>{usd((t.volumeHype?.['24h'] ?? 0) * hypeUsd)}</span></span>
+        <button type="button" className="pulse-buy" disabled={!t.tradable} onClick={(e) => { e.stopPropagation(); open(t.address, quick); }} title={`Price a ${quick} HYPE buy`}>
+          <Zap size={13} strokeWidth={1.75} /> {quick}
+        </button>
+      </div>
     </div>
   );
 }
@@ -226,7 +295,7 @@ export function TokenList({ open }: { open: (address: Address) => void }) {
 // One token
 // ---------------------------------------------------------------------------
 
-export function TokenPage({ engine, address, back, onBought }: { engine: Engine; address: Address; back: () => void; onBought: (id: string) => void }) {
+export function TokenPage({ engine, address, back, onBought, quick }: { engine: Engine; address: Address; back: () => void; onBought: (id: string) => void; quick?: string }) {
   const [t, setT] = useState<MarketToken | null>(null);
   const [err, setErr] = useState('');
   const [range, setRange] = useState<Range>('24h');
@@ -308,7 +377,7 @@ export function TokenPage({ engine, address, back, onBought }: { engine: Engine;
                 {tab === 'trades' ? <TradeList trades={trades} hypeUsd={hypeUsd} supply={supply} /> : <HolderList data={holders} />}
               </section>
             </div>
-            <BuyPanel engine={engine} t={t} onBought={onBought} />
+            <BuyPanel engine={engine} t={t} onBought={onBought} quick={quick} />
           </div>
         </>
       )}
@@ -463,7 +532,7 @@ const tokensText = (wei: bigint) => {
 const amountOk = (s: string) => /^\d*\.?\d+$/.test(s.trim()) && Number(s) > 0;
 const QUICK = ['0.1', '0.25', '0.5', '1'];
 
-function BuyPanel({ engine, t, onBought }: { engine: Engine; t: MarketToken; onBought: (id: string) => void }) {
+function BuyPanel({ engine, t, onBought, quick }: { engine: Engine; t: MarketToken; onBought: (id: string) => void; quick?: string }) {
   const dev = engine.dev.address;
   const wallets = useMemo(() => {
     const all = engine.wallets();
@@ -475,7 +544,7 @@ function BuyPanel({ engine, t, onBought }: { engine: Engine; t: MarketToken; onB
   const [same, setSame] = useState(true);
   const [done, setDone] = useState<{ id: string; failed: string[] } | null>(null);
   const [copied, setCopied] = useState(false);
-  const [each, setEach] = useState('0.1');
+  const [each, setEach] = useState(() => (quick && /^\d*\.?\d+$/.test(quick) ? quick : '0.1'));
   const [amounts, setAmounts] = useState<Record<string, string>>({});
   const [preview, setPreview] = useState<BuyPreview | null>(null);
   const [state, setState] = useState<'idle' | 'pricing' | 'paying' | 'buying'>('idle');
@@ -513,6 +582,14 @@ function BuyPanel({ engine, t, onBought }: { engine: Engine; t: MarketToken; onB
       setState('idle');
     }
   };
+
+  // Quick buy from the board: price it straight away for the dev wallet; buying still takes a press.
+  const quickDone = useRef(false);
+  useEffect(() => {
+    if (!quick || quickDone.current || !valid) return;
+    quickDone.current = true;
+    void price();
+  }, [quick, valid]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const buy = async () => {
     if (!preview) return;

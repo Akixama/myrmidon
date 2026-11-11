@@ -10,7 +10,7 @@ import { Vault, unlockMessage, type StoredLaunch, type TakeProfitOrder } from '.
 import { CopyText, Logo, RankList, blockFmt, hype, pctText, short } from './parts';
 import { TokenList, TokenPage } from './Tokens';
 
-type Page = { name: 'new' } | { name: 'tokens' } | { name: 'token'; address: Address } | { name: 'launches' } | { name: 'launch'; id: string } | { name: 'wallet' };
+type Page = { name: 'new' } | { name: 'tokens' } | { name: 'token'; address: Address; quick?: string } | { name: 'launches' } | { name: 'launch'; id: string } | { name: 'wallet' };
 
 const errText = (e: unknown) => {
   const x = e as { shortMessage?: string; message?: string };
@@ -359,8 +359,8 @@ function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
           <button className="btn btn-secondary" onClick={onLock}>Disconnect</button>
         </div>
         {page.name === 'new' && <NewLaunch engine={engine} balance={balance} mainBalance={mainBalance} onLaunched={(id) => (refresh(), setPage({ name: 'launch', id }))} goWallet={() => setPage({ name: 'wallet' })} />}
-        {page.name === 'tokens' && <TokenList open={(address) => setPage({ name: 'token', address })} />}
-        {page.name === 'token' && <TokenPage key={page.address} engine={engine} address={page.address} back={() => setPage({ name: 'tokens' })} onBought={(id) => (refresh(), setPage({ name: 'launch', id }))} />}
+        {page.name === 'tokens' && <TokenList open={(address, quick) => setPage({ name: 'token', address, quick })} />}
+        {page.name === 'token' && <TokenPage key={page.address + (page.quick ?? '')} engine={engine} address={page.address} quick={page.quick} back={() => setPage({ name: 'tokens' })} onBought={(id) => (refresh(), setPage({ name: 'launch', id }))} />}
         {page.name === 'launches' && <Launches engine={engine} open={(id) => setPage({ name: 'launch', id })} newLaunch={() => setPage({ name: 'new' })} />}
         {page.name === 'launch' && <LaunchDetail engine={engine} id={page.id} onChange={refresh} back={() => setPage({ name: 'launches' })} />}
         {page.name === 'wallet' && <WalletPage engine={engine} balance={balance} onChange={refresh} />}
