@@ -5,3 +5,5 @@ dist
 cache
 artifacts
 .env.fork
+web/.launch-fork.mjs
+web/.buy-fork.mjs
