@@ -23,6 +23,9 @@ import {
   type Range,
   type Sort,
   type Trade,
+  type WalletTrade,
+  paced,
+  walletTrades,
 } from '../engine/agora';
 import { CopyText, hype, short } from './parts';
 
@@ -302,6 +305,14 @@ export function TokenPage({ engine, address, back, onBought, quick }: { engine: 
   const [tab, setTab] = useState<'trades' | 'holders'>('trades');
   const [trades, setTrades] = useState<Trade[] | null>(null);
   const [holders, setHolders] = useState<{ count: number; holders: Holder[] } | null>(null);
+  const [marks, setMarks] = useState<Mark[]>([]);
+  useEffect(() => {
+    let live = true;
+    const load = () => myTrades(engine, address).then((m) => live && setMarks(m), () => {});
+    void load();
+    const t = setInterval(load, 90_000);
+    return () => { live = false; clearInterval(t); };
+  }, [engine, address]);
 
   useEffect(() => {
     let live = true;
@@ -360,13 +371,14 @@ export function TokenPage({ engine, address, back, onBought, quick }: { engine: 
               <section className="card tk-chart-card">
                 <div className="tk-chart-head">
                   <span className="secondary" style={{ fontSize: 13 }}>Market cap</span>
+                  {marks.length > 0 && <span className="tk-chart-legend"><span className="up">B your buys</span><span className="down">S your sells</span><span>{marks.length} trade{marks.length === 1 ? '' : 's'}</span></span>}
                   <div className="segmented tk-range">
                     {(['1h', '24h', '7d', 'all'] as Range[]).map((r) => (
                       <button key={r} className={range === r ? 'on' : ''} onClick={() => setRange(r)}>{r === 'all' ? 'All' : r.toUpperCase()}</button>
                     ))}
                   </div>
                 </div>
-                <McapChart address={address} range={range} scale={supply * hypeUsd} />
+                <McapChart address={address} range={range} scale={supply * hypeUsd} marks={marks} />
               </section>
               <About t={t} hypeUsd={hypeUsd} supply={supply} />
               <section className="card tk-feed">
@@ -430,7 +442,30 @@ function Stat({ label, value, cls }: { label: string; value: string; cls?: strin
 const CANDLE_UP = '#4a9e76';
 const CANDLE_DOWN = '#bd5450';
 
-function McapChart({ address, range, scale }: { address: Address; range: Range; scale: number }) {
+type Mark = { time: number; side: 'buy' | 'sell'; hype: number; label: string };
+
+const myTradesCache = new Map<string, { at: number; trades: WalletTrade[] }>();
+/** Your own trades of `token`, across every wallet of yours (cached a minute, one paced request per wallet). */
+async function myTrades(engine: Engine, token: Address): Promise<Mark[]> {
+  const dev = engine.dev.address;
+  const wallets = [
+    { address: (import.meta.env.DEV && (() => { try { return localStorage.getItem('myrimdon.devDemoWallet'); } catch { return null; } })()) || (engine.payout as string), label: 'Your wallet' },
+    { address: dev as string, label: 'Launch wallet' },
+    ...engine.wallets().filter((w) => w.address !== dev).map((w) => ({ address: w.address as string, label: w.label })),
+  ].slice(0, 11);
+  const lists = await paced(wallets.map((w) => async () => {
+    const hit = myTradesCache.get(w.address.toLowerCase());
+    if (hit && Date.now() - hit.at < 60_000) return hit.trades;
+    const trades = await walletTrades(w.address);
+    myTradesCache.set(w.address.toLowerCase(), { at: Date.now(), trades });
+    return trades;
+  }), 300);
+  return lists.flatMap((list, i) => (list ?? [])
+    .filter((t) => t.token.toLowerCase() === token.toLowerCase())
+    .map((t) => ({ time: Math.floor(Date.parse(t.time) / 1000), side: t.side, hype: t.amountBase, label: wallets[i]!.label })));
+}
+
+function McapChart({ address, range, scale, marks }: { address: Address; range: Range; scale: number; marks: Mark[] }) {
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
   const series = useRef<ISeriesApi<'Candlestick'> | null>(null);
@@ -461,12 +496,28 @@ function McapChart({ address, range, scale }: { address: Address; range: Range; 
         const data = cs.map((x) => ({ time: Math.floor(Date.parse(x.time) / 1000) as UTCTimestamp, open: x.open * k, high: x.high * k, low: x.low * k, close: x.close * k }));
         setEmpty(!data.length);
         series.current.setData(data);
+        // Your trades, each on the candle it happened in: buys under it, sells over it.
+        const times = data.map((d) => d.time as number);
+        const at = (t: number) => { let pick: number | null = null; for (const c of times) { if (c <= t) pick = c; else break; } return pick; };
+        series.current.setMarkers(
+          marks
+            .map((m) => ({ m, time: at(m.time) }))
+            .filter((x): x is { m: Mark; time: number } => x.time !== null)
+            .sort((a, b) => a.time - b.time)
+            .map(({ m, time }) => ({
+              time: time as UTCTimestamp,
+              position: m.side === 'buy' ? ('belowBar' as const) : ('aboveBar' as const),
+              color: m.side === 'buy' ? '#4cc38a' : '#e5484d',
+              shape: m.side === 'buy' ? ('arrowUp' as const) : ('arrowDown' as const),
+              text: `${m.side === 'buy' ? 'B' : 'S'} ${m.hype < 1 ? m.hype.toFixed(2) : m.hype.toFixed(1)}`,
+            })),
+        );
         chart.current?.timeScale().fitContent();
       }, () => {});
     void load();
     const i = setInterval(load, 30_000);
     return () => { live = false; clearInterval(i); };
-  }, [address, range, scale > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [address, range, scale > 0, marks]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="tk-chart">

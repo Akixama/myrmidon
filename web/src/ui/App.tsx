@@ -1,4 +1,4 @@
-import { ArrowDownToLine, ArrowUpRight, Check, Coins, Copy, Download, KeyRound, Layers, Link2, LogOut, Plus, RefreshCw, Upload, Wallet } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpRight, Check, Coins, Copy, PieChart, Download, KeyRound, Layers, Link2, LogOut, Plus, RefreshCw, Upload, Wallet } from 'lucide-react';
 import { LAUNCHPADS, MONTRA_FEE_TIERS, launchpadFor, type LaunchpadId } from '@core/launchpad';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isAddress, parseEther, type Address, type Hex } from 'viem';
@@ -9,8 +9,9 @@ import { SESSION_MS, clearSession, heldSession, holdSession } from '../engine/se
 import { Vault, unlockMessage, type StoredLaunch, type TakeProfitOrder } from '../engine/vault';
 import { CopyText, Logo, RankList, blockFmt, hype, pctText, short } from './parts';
 import { TokenList, TokenPage } from './Tokens';
+import { Portfolio } from './Portfolio';
 
-type Page = { name: 'new' } | { name: 'tokens' } | { name: 'token'; address: Address; quick?: string } | { name: 'launches' } | { name: 'launch'; id: string } | { name: 'wallet' };
+type Page = { name: 'new' } | { name: 'tokens' } | { name: 'portfolio' } | { name: 'token'; address: Address; quick?: string } | { name: 'launches' } | { name: 'launch'; id: string } | { name: 'wallet' };
 
 const errText = (e: unknown) => {
   const x = e as { shortMessage?: string; message?: string };
@@ -314,6 +315,7 @@ function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
   const nav: { key: Page['name']; label: string; icon: ReactNode; meta?: string }[] = [
     { key: 'new', label: 'New launch', icon: <Plus size={16} strokeWidth={1.5} /> },
     { key: 'tokens', label: 'Tokens', icon: <Coins size={16} strokeWidth={1.5} /> },
+    { key: 'portfolio', label: 'Portfolio', icon: <PieChart size={16} strokeWidth={1.5} /> },
     { key: 'launches', label: 'Launches', icon: <Layers size={16} strokeWidth={1.5} />, meta: count ? String(count) : undefined },
     { key: 'wallet', label: 'Wallet', icon: <Wallet size={16} strokeWidth={1.5} /> },
   ];
@@ -359,6 +361,16 @@ function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
           <button className="btn btn-secondary" onClick={onLock}>Disconnect</button>
         </div>
         {page.name === 'new' && <NewLaunch engine={engine} balance={balance} mainBalance={mainBalance} onLaunched={(id) => (refresh(), setPage({ name: 'launch', id }))} goWallet={() => setPage({ name: 'wallet' })} />}
+        {page.name === 'portfolio' && (
+          <Portfolio
+            engine={engine}
+            open={(token) => {
+              // A coin launched or bought here opens its own page (sell, take profit); any other its Tokens page.
+              const rec = engine.launches().find((l) => !l.archived && l.token && l.token.toLowerCase() === token.toLowerCase());
+              setPage(rec ? { name: 'launch', id: rec.id } : { name: 'token', address: token });
+            }}
+          />
+        )}
         {page.name === 'tokens' && <TokenList open={(address, quick) => setPage({ name: 'token', address, quick })} />}
         {page.name === 'token' && <TokenPage key={page.address + (page.quick ?? '')} engine={engine} address={page.address} quick={page.quick} back={() => setPage({ name: 'tokens' })} onBought={(id) => (refresh(), setPage({ name: 'launch', id }))} />}
         {page.name === 'launches' && <Launches engine={engine} open={(id) => setPage({ name: 'launch', id })} newLaunch={() => setPage({ name: 'new' })} />}

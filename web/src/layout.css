@@ -1601,3 +1601,25 @@ a.tk-row:hover { background: rgba(239, 233, 222, 0.03); }
 .own-sell { display: grid; gap: 8px; margin-bottom: 8px; }
 .own-sell .note { margin: 0; }
 .own-sell-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+/* portfolio */
+.pf-totals { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.pf-usd { display: block; font-size: 12px; line-height: 16px; }
+.pf-table .table-row { grid-template-columns: minmax(160px, 1.4fr) minmax(140px, 1.6fr) 130px 90px 110px; height: auto; min-height: 60px; padding-top: 10px; padding-bottom: 10px; }
+.pf-table .table-headrow { min-height: 40px; }
+.pf-held { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.pf-chip { font-size: 12px; line-height: 18px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--text-2); white-space: nowrap; }
+.pf-foot { display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; margin-top: 12px; }
+.pf-foot .note { margin: 0; }
+@media (max-width: 720px) {
+  .pf-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pf-table .table-row { grid-template-columns: minmax(0, 1fr) 96px 80px; }
+  .pf-table .table-row > :nth-child(2), .pf-table .table-row > :nth-child(4) { display: none; }
+  .pf-table .table-row > :nth-child(5) { display: block; }
+}
+@media (max-width: 720px) { .pf-table .table-row > :nth-child(3) { display: block; } }
+.tk-chart-legend { display: flex; gap: 12px; font-size: 12px; color: var(--muted); margin-left: auto; margin-right: 12px; }
+@media (max-width: 1100px) and (min-width: 721px) {
+  .pf-table .table-row { grid-template-columns: minmax(140px, 1.3fr) minmax(0, 1fr) 120px 100px; }
+  .pf-table .table-row > :nth-child(4) { display: none; }
+}

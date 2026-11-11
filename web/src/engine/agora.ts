@@ -151,9 +151,10 @@ export const LAUNCHPAD_LABELS: Record<string, string> = {
 };
 export const launchpadLabel = (id: string) => LAUNCHPAD_LABELS[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
 
-export const usd = (n: number) => {
+export const usd = (n: number): string => {
   if (!Number.isFinite(n)) return '—';
   if (n === 0) return '$0';
+  if (n < 0) return `-${usd(-n)}`;
   if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
   if (n >= 1e6) return `$${(n / 1e6).toFixed(2)}M`;
   if (n >= 1e3) return `$${(n / 1e3).toFixed(1)}K`;
@@ -182,3 +183,49 @@ export const age = (iso: string) => {
   if (s < 86400) return `${Math.floor(s / 3600)}h`;
   return `${Math.floor(s / 86400)}d`;
 };
+
+// ---- wallets: what one wallet holds and has traded ----
+
+export interface WalletHolding {
+  token: `0x${string}`;
+  symbol: string;
+  name: string;
+  image: string | null;
+  launchpad: string;
+  amount: number;
+  shareOfSupply: number;
+  valueHype: number;
+  costHype: number | null;
+  pnlHype: number | null;
+}
+
+export interface WalletInfo {
+  address: string;
+  hypeBalance: number;
+  hypeUsd: number;
+  totals: { worthHype: number; pnlHype: number; realizedHype: number; unrealizedHype: number; volumeHype: number; trades: number; buys: number; sells: number };
+  holdings: WalletHolding[];
+}
+
+export interface WalletTrade {
+  time: string;
+  token: `0x${string}`;
+  symbol: string;
+  side: 'buy' | 'sell';
+  amount: number;
+  amountBase: number;
+  tx: string;
+}
+
+export const walletInfo = (address: string) => get<WalletInfo>(`/wallets/${address.toLowerCase()}`);
+export const walletTrades = (address: string) => get<{ trades: WalletTrade[] }>(`/wallets/${address.toLowerCase()}/trades`).then((r) => r.trades ?? []);
+
+/** Runs `fns` one after another with a short gap, so a burst stays under the feed's rate limit. */
+export async function paced<T>(fns: (() => Promise<T>)[], gapMs = 300): Promise<(T | null)[]> {
+  const out: (T | null)[] = [];
+  for (const [i, fn] of fns.entries()) {
+    if (i) await new Promise((r) => setTimeout(r, gapMs));
+    out.push(await fn().catch(() => null));
+  }
+  return out;
+}
