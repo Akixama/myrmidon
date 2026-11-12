@@ -44,6 +44,7 @@ export interface StoredLaunch {
   archived?: boolean;
   devBuy: string;
   eachBuy: string;
+  walletBuys?: string[]; // each bundle wallet's buy in wei, in wallet order (launches since Nov 2026)
   buyMode?: 'bundle' | 'separate';
   separateBuyHashes?: (Hex | null)[];
   separateBuyBlocks?: (string | null)[]; // block each separate buy landed in

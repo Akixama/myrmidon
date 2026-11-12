@@ -375,6 +375,7 @@ export class Engine {
         status: 'pending',
         devBuy: d.devBuy.toString(),
         eachBuy: d.eachBuy.toString(),
+        walletBuys: d.walletBuys?.map((x) => x.toString()),
         buyMode: d.buyMode ?? 'bundle',
         createdAt: Date.now(),
         wallets,

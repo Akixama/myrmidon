@@ -10,6 +10,7 @@ import { Vault, unlockMessage, type StoredLaunch, type TakeProfitOrder } from '.
 import { CopyText, Logo, RankList, blockFmt, hype, pctText, short } from './parts';
 import { TokenList, TokenPage } from './Tokens';
 import { Portfolio } from './Portfolio';
+import { BundleDashboard } from './Bundle';
 import { TraderPage, Traders } from './Traders';
 import { go, pageOf, pathOf, useLocation, type Page } from '../route';
 
@@ -456,6 +457,93 @@ function PageHead({ title, sub, right }: { title: string; sub?: ReactNode; right
 const amountOk = (s: string) => /^\d*\.?\d+$/.test(s.trim());
 const feePresets = [1, 2, 3, 5, 10] as const;
 
+/**
+ * A saved launch setup: everything but the token itself (name, ticker, image and description change every launch).
+ * Kept in this browser per connected account; no keys, only settings and wallet addresses.
+ */
+type LaunchPreset = {
+  name: string;
+  launchpad: LaunchpadId;
+  montraFeePct: number;
+  buyFeePct: string;
+  sellFeePct: string;
+  devBuy: string;
+  wallets: number;
+  eachBuy: string;
+  buyMode: 'bundle' | 'separate';
+  source: 'fresh' | 'mine';
+  picked: Address[];
+  walletBuys: string[];
+  x: string;
+  telegram: string;
+  website: string;
+};
+const presetKey = (account: string) => `myrimdon.presets.${account.toLowerCase()}`;
+const readPresets = (account: string): LaunchPreset[] => {
+  try { return JSON.parse(localStorage.getItem(presetKey(account)) ?? '[]'); } catch { return []; }
+};
+const writePresets = (account: string, list: LaunchPreset[]) => {
+  try { localStorage.setItem(presetKey(account), JSON.stringify(list)); } catch { /* storage full or blocked */ }
+};
+
+function PresetBar({ account, current, onLoad, disabled }: { account: string; current: () => Omit<LaunchPreset, 'name'>; onLoad: (p: LaunchPreset) => void; disabled: boolean }) {
+  const [list, setList] = useState<LaunchPreset[]>(() => readPresets(account));
+  const [naming, setNaming] = useState(false);
+  const [name, setName] = useState('');
+  const [note, setNote] = useState('');
+  const save = () => {
+    const n = name.trim();
+    if (!n) return;
+    const next = [...list.filter((x) => x.name.toLowerCase() !== n.toLowerCase()), { ...current(), name: n }];
+    setList(next);
+    writePresets(account, next);
+    setNaming(false);
+    setName('');
+    setNote(`Saved "${n}"`);
+  };
+  const remove = (n: string) => {
+    const next = list.filter((x) => x.name !== n);
+    setList(next);
+    writePresets(account, next);
+    setNote(`Deleted "${n}"`);
+  };
+  return (
+    <section className="card preset-bar">
+      <div className="preset-head">
+        <h2>Presets</h2>
+        {!naming && (
+          <button type="button" className="btn btn-secondary" disabled={disabled} onClick={() => { setNaming(true); setNote(''); }}>
+            <Plus size={16} strokeWidth={1.5} /> Save this setup
+          </button>
+        )}
+      </div>
+      {naming && (
+        <div className="preset-name">
+          <input className="input" autoFocus maxLength={32} placeholder="Preset name, like BOXA 5 wallets" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } if (e.key === 'Escape') setNaming(false); }} />
+          <button type="button" className="btn btn-primary" disabled={!name.trim()} onClick={save}>Save</button>
+          <button type="button" className="btn btn-ghost" onClick={() => setNaming(false)}>Cancel</button>
+        </div>
+      )}
+      {list.length === 0 ? (
+        <p className="note">Save the launchpad, tax, buys, wallets and links you use, and load them next time in one click. The token's name, ticker and image are never saved</p>
+      ) : (
+        <div className="preset-list">
+          {list.map((x) => (
+            <span key={x.name} className="preset-chip">
+              <button type="button" className="preset-load" disabled={disabled} title={`${launchpadFor(x.launchpad).name} · dev ${x.devBuy} HYPE · ${x.source === 'mine' ? x.picked.length : x.wallets} wallets`} onClick={() => { onLoad(x); setNote(`Loaded "${x.name}"`); }}>
+                <b>{x.name}</b>
+                <span className="muted">{launchpadFor(x.launchpad).name} · {x.source === 'mine' ? x.picked.length : x.wallets} wallets</span>
+              </button>
+              <button type="button" className="preset-del" aria-label={`Delete ${x.name}`} disabled={disabled} onClick={() => remove(x.name)}>×</button>
+            </span>
+          ))}
+        </div>
+      )}
+      {note && <p className="note preset-note">{note}</p>}
+    </section>
+  );
+}
+
 function NewLaunch({ engine, balance, mainBalance, onLaunched, goWallet }: { engine: Engine; balance: bigint | null; mainBalance: bigint | null; onLaunched: (id: string) => void; goWallet: () => void }) {
   const [f, setF] = useState({ launchpad: 'montra' as LaunchpadId, name: '', symbol: '', image: '', description: '', x: '', telegram: '', website: '', devBuy: '0.5', wallets: 5, eachBuy: '0.2', buyMode: 'bundle' as 'bundle' | 'separate', montraFeePct: 1, buyFeePct: '2', sellFeePct: '2' });
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -477,6 +565,21 @@ function NewLaunch({ engine, balance, mainBalance, onLaunched, goWallet }: { eng
   const set = (k: keyof typeof f, v: string | number) => {
     setF((o) => ({ ...o, [k]: v }));
     setPreview(null);
+  };
+  const presetNow = (): Omit<LaunchPreset, 'name'> => ({
+    launchpad: f.launchpad, montraFeePct: f.montraFeePct, buyFeePct: f.buyFeePct, sellFeePct: f.sellFeePct,
+    devBuy: f.devBuy, wallets: f.wallets, eachBuy: f.eachBuy, buyMode: f.buyMode, source, picked,
+    walletBuys: walletBuys.slice(), x: f.x, telegram: f.telegram, website: f.website,
+  });
+  const loadPreset = (p: LaunchPreset) => {
+    setF((o) => ({ ...o, launchpad: p.launchpad, montraFeePct: p.montraFeePct, buyFeePct: p.buyFeePct, sellFeePct: p.sellFeePct, devBuy: p.devBuy, wallets: p.wallets, eachBuy: p.eachBuy, buyMode: p.buyMode, x: p.x, telegram: p.telegram, website: p.website }));
+    // Saved wallets that were deleted since are left out
+    const have = new Set(mine.map((w) => w.address.toLowerCase()));
+    setSource(p.source);
+    setPicked(p.picked.filter((a) => have.has(a.toLowerCase())).slice(0, MAX_WALLETS));
+    setWalletBuys([...p.walletBuys, ...Array(MAX_WALLETS).fill('0.2')].slice(0, MAX_WALLETS));
+    setPreview(null);
+    setErr('');
   };
 
   // Images must have a public URL in token metadata; the server stores the file.
@@ -590,6 +693,7 @@ function NewLaunch({ engine, balance, mainBalance, onLaunched, goWallet }: { eng
         title="New launch"
         sub="Pick a launchpad, then set the token and the buys"
       />
+      <PresetBar account={engine.vault.account} current={presetNow} onLoad={loadPreset} disabled={state !== 'idle' || imageUploading} />
       <section className="card launch-destination">
         <div className="launch-destination-head">
           <h2>Launch on</h2>
@@ -1182,6 +1286,18 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
             )}
           </section>
         </div>
+        {l.wallets.length > 0 && (
+          <BundleDashboard
+            engine={engine}
+            l={l}
+            st={st}
+            busy={!!busy || monitoring}
+            onSell={(pct, indices) => act(`sell${pct}`, async () => {
+              const r = await engine.sell(l, pct, indices);
+              return { text: `Sold ${pct}% from ${indices.length} bundle wallet${indices.length === 1 ? '' : 's'}. ${hype(r.received)} HYPE went to your wallet ${short(engine.payout)}`, hash: r.hash };
+            })}
+          />
+        )}
         <section className="card take-profit">
           <div className="take-profit-head">
             <div>

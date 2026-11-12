@@ -20,6 +20,8 @@ Live at **https://myrimdon.com**. A website (and later a Telegram bot) for launc
 - **Sell 25 / 50 / 100%** from the wallets you tick, in one transaction paid by the dev wallet. Wallets that used Same transaction need no gas of their own: they get pointed at KitAccount inside that transaction, and each one only obeys the dev wallet it signed for.
 - **Collect** moves every wallet's tokens and HYPE back to the dev wallet.
 - **Auto-sell** (take profit and stop-loss): steps that sell part of one wallet when the market cap climbs to a target or falls to a stop, shown on a market-cap ladder. They run only while the tab is open and unlocked. Market cap comes from Agora's public token feed.
+- **Launch presets**: save a New launch setup (launchpad, tax, dev buy, wallet count or picked wallets, each wallet's HYPE, buy mode, links) and load it in one click. Kept per connected account in localStorage (`myrimdon.presets.{account}`); the token's name, ticker and image are never saved.
+- **Bundle dashboard**: on a launch's page, every wallet in one table (share of supply, what its coins are worth, its HYPE, its profit) with a total row, and one sale of 25/50/100% across all the bundle wallets. Worth and profit come from Agora; before Agora lists a new coin, worth is each wallet's slice of the pool's sell-all quote (marked ≈) and profit is against what it paid at launch (saved per wallet since Nov 2026).
 
 ## Tokens: every coin on Elysium
 
