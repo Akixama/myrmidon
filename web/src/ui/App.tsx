@@ -943,8 +943,9 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
       engine.state(l).then((s) => alive.current && setSt(s), () => {});
       Promise.all(l.wallets.map(w => engine.balance(w.address))).then(b => alive.current && setBundleHype(b), () => {});
       currentMarketCapUsd(l.token).then(c => alive.current && setMarketCap(c), () => {});
+      if (l.bought && l.buyPending?.length) engine.reconcileBuy(l).then(() => alive.current && onChange(), () => {});
     }
-  }, [engine, l]);
+  }, [engine, l, onChange]);
   useEffect(() => {
     alive.current = true;
     load();
@@ -1114,8 +1115,9 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
         }
       />
 
-      {l.status === 'pending' && <div className="card empty"><p className="note">Waiting for the launch transaction. If you closed the tab while it was sending, check the transaction link.</p></div>}
-      {l.status === 'failed' && <div className="card empty"><p className="note">{l.buyMode === 'separate' ? 'The launch did not go through. Any HYPE already funded to bundle wallets remains there. Export their keys from Wallets to recover it.' : 'The launch did not go through. Your HYPE was not spent beyond gas.'}</p></div>}
+      {l.status === 'pending' && <div className="card empty"><p className="note">{l.bought ? 'Wallet buys are awaiting confirmation. Check their transactions before buying again.' : 'Waiting for the launch transaction. If you closed the tab while it was sending, check the transaction link.'}</p></div>}
+      {l.status === 'failed' && <div className="card empty"><p className="note">{l.bought ? 'The wallet buy transactions reverted. Check their transaction links; HYPE sent to other wallets remains there.' : l.buyMode === 'separate' ? 'The launch did not go through. Any HYPE already funded to bundle wallets remains there. Export their keys from Wallets to recover it.' : 'The launch did not go through. Your HYPE was not spent beyond gas.'}</p></div>}
+      {!!l.buyTxHashes?.length && <div className="card empty" style={{ marginBottom: 20 }}><p className="note">Wallet buy transactions</p><div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>{l.buyTxHashes.map((hash, i) => <a key={hash} href={txUrl(hash)} target="_blank" rel="noreferrer">Wallet {i + 1} · {l.buyPending?.includes(i) ? 'pending' : 'view'} ↗</a>)}</div>{!!l.buyPending?.length && <button className="btn btn-secondary" disabled={!!busy} onClick={() => void act('check', async () => { await engine.reconcileBuy(l); return { text: 'Checked wallet transactions' }; })}>Check confirmations</button>}</div>}
       {l.status === 'live' && (
         <><div className="detail-grid">
           <section className="card holdings">

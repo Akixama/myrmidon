@@ -49,6 +49,9 @@ export interface StoredLaunch {
   separateBuyBlocks?: (string | null)[]; // block each separate buy landed in
   separateBuyFailed?: number[];
   separateBuyErrors?: (string | null)[];
+  buyTxHashes?: Hex[]; // every wallet buy, including the connected wallet
+  buyTxWallets?: Address[];
+  buyPending?: number[]; // wallet positions awaiting a receipt
   createdAt: number;
   wallets: BundleWallet[];
   dev?: Address; // the dev wallet that launched it (older launches: the first wallet)

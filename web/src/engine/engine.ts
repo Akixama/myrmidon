@@ -908,6 +908,8 @@ export class Engine {
     return this.exclusive(async () => {
       const dev = this.dev;
       if (dev.address !== p.dev) throw new Error('The dev wallet changed since this preview. Preview again');
+      const unresolved = this.vault.data.launches.find(l => l.bought && l.token?.toLowerCase() === p.info.token.toLowerCase() && l.dev === dev.address && l.buyPending?.length);
+      if (unresolved) throw new Error('A wallet buy for this token is still awaiting confirmation. Check it in Launches before buying again');
       await ensureKitDeployed(dev);
       const keys = new Map(this.vault.data.wallets.map((w) => [w.address.toLowerCase(), w.key]));
       const own = (a: Address) => a.toLowerCase() === this.payout.toLowerCase();
@@ -921,9 +923,11 @@ export class Engine {
       // Fresh transactions: the direct pool with the previewed floors, or Agora's route quoted again now.
       const legs = p.route === 'agora' ? (await routedLegs(p.info.token, p.wallets)).legs : directLegs(p.info.token, p.pool!, p.wallets, p.wallets.map((w) => w.minOut));
       let hash: Hex;
-      let block: bigint;
+      let block: bigint | undefined;
       const failed: string[] = [];
       let separate: { hashes: (Hex | null)[]; blocks: (string | null)[] } | null = null;
+      let buyTxHashes: Hex[] | undefined;
+      let buyPending: number[] | undefined;
       if (p.mode === 'separate') {
         // 1. Top up the wallets that are short and pay the kit fee, in one transaction.
         const funding: { target: Address; value: bigint; data: Hex }[] = p.wallets.map((w, i) => ({ target: w.address, value: p.walletShort[i] ?? 0n, data: '0x' as Hex })).filter((c) => c.value > 0n);
@@ -952,16 +956,20 @@ export class Engine {
         // A send error can mean the RPC lost its reply after taking the transaction: keep its hash and wait for it.
         const hashes = await Promise.all(raws.map((raw, i) => (raw === null ? Promise.resolve(ownHash!) : client.sendRawTransaction({ serializedTransaction: raw }).catch(() => keccak256(raw)))));
         onSent?.(hashes[0]!);
-        const receipts = await Promise.all(hashes.map((h) => client.waitForTransactionReceipt({ hash: h, timeout: 120_000 }).then((r) => (r.status === 'success' ? r : null), () => null)));
-        receipts.forEach((r, i) => { if (!r) failed.push(p.wallets[i]!.label); });
-        const first = receipts.findIndex((r) => !!r);
-        if (first < 0) throw new Error('No wallet buy went through. The price moved more than 5%. HYPE sent to the wallets stays in them');
-        hash = hashes[first]!;
-        block = receipts[first]!.blockNumber;
+        buyTxHashes = hashes;
+        const receipts = await Promise.all(hashes.map(async (h) => {
+          try { return await client.waitForTransactionReceipt({ hash: h, timeout: 120_000 }); }
+          catch { return client.getTransactionReceipt({ hash: h }).catch(() => null); }
+        }));
+        buyPending = receipts.flatMap((r, i) => r === null ? [i] : []);
+        receipts.forEach((r, i) => { if (r?.status === 'reverted') failed.push(p.wallets[i]!.label); });
+        const first = receipts.findIndex((r) => r?.status === 'success');
+        hash = hashes[first >= 0 ? first : 0]!;
+        block = first >= 0 ? receipts[first]!.blockNumber : undefined;
         const byAddress = new Map(p.wallets.map((w, i) => [w.address.toLowerCase(), i]));
         separate = {
-          hashes: signed.map((s) => { const i = byAddress.get(s.address.toLowerCase())!; return receipts[i] ? hashes[i]! : null; }),
-          blocks: signed.map((s) => { const i = byAddress.get(s.address.toLowerCase())!; return receipts[i] ? receipts[i]!.blockNumber.toString() : null; }),
+          hashes: signed.map((s) => hashes[byAddress.get(s.address.toLowerCase())!]!),
+          blocks: signed.map((s) => { const i = byAddress.get(s.address.toLowerCase())!; return receipts[i]?.status === 'success' ? receipts[i]!.blockNumber.toString() : null; }),
         };
       } else {
         // Through Agora's route the dev wallet receives every buy, then passes each wallet its share.
@@ -981,6 +989,7 @@ export class Engine {
           if (p.wallets.some((w) => own(w.address))) existing.ownWallet = true;
           if (p.route === 'pool') { existing.pool = p.pool; existing.route = 'pool'; }
           else if (!existing.pool) existing.route = 'agora';
+          if (buyTxHashes) { existing.buyTxHashes = buyTxHashes; existing.buyTxWallets = p.wallets.map(w => w.address); existing.buyPending = buyPending; existing.separateBuyFailed = failed.map(label => p.wallets.findIndex(w => w.label === label) + 1); }
         });
         return { launch: existing, failed };
       }
@@ -994,13 +1003,16 @@ export class Engine {
         venue: p.info.venue,
         token: p.info.token,
         txHash: hash,
-        block: block.toString(),
-        status: 'live',
+        block: block?.toString(),
+        status: block !== undefined ? 'live' : buyPending?.length ? 'pending' : 'failed',
         devBuy: devAmount.toString(),
         eachBuy: (others[0]?.amount ?? 0n).toString(),
         buyMode: p.mode,
         separateBuyHashes: separate?.hashes,
         separateBuyBlocks: separate?.blocks,
+        buyTxHashes,
+        buyTxWallets: buyTxHashes ? p.wallets.map(w => w.address) : undefined,
+        buyPending,
         createdAt: Date.now(),
         wallets: signed,
         dev: dev.address,
@@ -1011,6 +1023,30 @@ export class Engine {
       };
       await this.vault.update((v) => v.launches.push(record));
       return { launch: record, failed };
+    });
+  }
+
+  /** Resolve wallet buys whose RPC confirmation timed out. Never guess that a missing receipt is a failure. */
+  async reconcileBuy(l: StoredLaunch): Promise<void> {
+    if (!l.bought || !l.buyTxHashes?.length || !l.buyPending?.length) return;
+    const receipts = await Promise.all(l.buyTxHashes.map(h => client.getTransactionReceipt({ hash: h }).catch(() => null)));
+    const pending = receipts.flatMap((r, i) => r === null ? [i] : []);
+    const first = receipts.findIndex(r => r?.status === 'success');
+    await this.vault.update(() => {
+      l.buyPending = pending;
+      if (first >= 0 && l.status !== 'live') {
+        l.status = 'live';
+        l.txHash = l.buyTxHashes![first]!;
+        l.block = receipts[first]!.blockNumber.toString();
+      } else if (!pending.length && first < 0 && l.status === 'pending') l.status = 'failed';
+      l.separateBuyFailed = l.wallets.flatMap((w, i) => {
+        const j = l.buyTxWallets?.findIndex(a => a.toLowerCase() === w.address.toLowerCase()) ?? -1;
+        return j >= 0 && receipts[j]?.status === 'reverted' ? [i + 1] : [];
+      });
+      l.separateBuyBlocks = l.wallets.map(w => {
+        const j = l.buyTxWallets?.findIndex(a => a.toLowerCase() === w.address.toLowerCase()) ?? -1;
+        return j >= 0 && receipts[j]?.status === 'success' ? receipts[j]!.blockNumber.toString() : null;
+      });
     });
   }
 
