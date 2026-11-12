@@ -1779,3 +1779,17 @@ button.account-chip:hover { border-color: rgba(239, 233, 222, 0.16); }
 .dir-presets .fee-preset { flex: none; white-space: nowrap; padding: 0 14px; }
 .dir-presets { display: flex; flex-wrap: wrap; }
 .dir-presets .fee-preset { flex: none; white-space: nowrap; padding: 0 14px; }
+
+/* Top bar: the page links never slide under the balance; they shed icons, then scroll, as space runs out */
+.topbar { gap: 16px; }
+.top-nav { flex: 1 1 auto; overflow-x: auto; scrollbar-width: none; }
+.top-nav::-webkit-scrollbar { display: none; }
+.top-link { flex: none; padding: 0 10px; }
+.top-right { flex: none; }
+@media (max-width: 1640px) { .top-link > svg { display: none; } }
+@media (max-width: 1400px) { .top-balance-launch { display: none; } }
+@media (max-width: 1180px) { .account-chip { display: none; } }
+@media (max-width: 860px) {
+  .top-link > svg { display: inline; }
+  .top-nav { flex-basis: 100%; }
+}
