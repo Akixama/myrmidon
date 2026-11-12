@@ -1,4 +1,4 @@
-import { ArrowDownToLine, ArrowUpRight, Check, Coins, Copy, PieChart, Download, KeyRound, Layers, Link2, LogOut, Plus, RefreshCw, Upload, Wallet } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpRight, Check, Coins, Copy, Eye, PieChart, Download, KeyRound, Layers, Link2, LogOut, Plus, RefreshCw, Upload, Wallet } from 'lucide-react';
 import { LAUNCHPADS, MONTRA_FEE_TIERS, launchpadFor, type LaunchpadId } from '@core/launchpad';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isAddress, parseEther, type Address, type Hex } from 'viem';
@@ -10,6 +10,7 @@ import { Vault, unlockMessage, type StoredLaunch, type TakeProfitOrder } from '.
 import { CopyText, Logo, RankList, blockFmt, hype, pctText, short } from './parts';
 import { TokenList, TokenPage } from './Tokens';
 import { Portfolio } from './Portfolio';
+import { TraderPage, Traders } from './Traders';
 import { go, pageOf, pathOf, useLocation, type Page } from '../route';
 
 
@@ -322,10 +323,11 @@ function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
     { key: 'new', label: 'New launch', icon: <Plus size={16} strokeWidth={1.5} /> },
     { key: 'tokens', label: 'Tokens', icon: <Coins size={16} strokeWidth={1.5} /> },
     { key: 'portfolio', label: 'Portfolio', icon: <PieChart size={16} strokeWidth={1.5} /> },
+    { key: 'traders', label: 'Traders', icon: <Eye size={16} strokeWidth={1.5} /> },
     { key: 'launches', label: 'Launches', icon: <Layers size={16} strokeWidth={1.5} />, meta: count ? String(count) : undefined },
     { key: 'wallet', label: 'Wallet', icon: <Wallet size={16} strokeWidth={1.5} /> },
   ];
-  const active = page.name === 'launch' ? 'launches' : page.name === 'token' ? 'tokens' : page.name;
+  const active = page.name === 'launch' ? 'launches' : page.name === 'token' ? 'tokens' : page.name === 'trader' ? 'traders' : page.name;
 
   return (
     <div className="shell">
@@ -370,6 +372,8 @@ function Shell({ engine, onLock }: { engine: Engine; onLock: () => void }) {
             }}
           />
         )}
+        {page.name === 'traders' && <Traders openTrader={(address) => setPage({ name: 'trader', address })} />}
+        {page.name === 'trader' && <TraderPage key={page.address} address={page.address} open={(address) => setPage({ name: 'token', address })} back={() => setPage({ name: 'traders' })} />}
         {page.name === 'tokens' && <TokenList open={(address, quick) => setPage({ name: 'token', address, quick })} />}
         {page.name === 'token' && <TokenPage key={page.address + (page.quick ?? '')} engine={engine} address={page.address} quick={page.quick} back={() => setPage({ name: 'tokens' })} onBought={(id) => (refresh(), setPage({ name: 'launch', id }))} />}
         {page.name === 'launches' && <Launches engine={engine} open={(id) => setPage({ name: 'launch', id })} newLaunch={() => setPage({ name: 'new' })} />}
@@ -921,13 +925,14 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
   const [orders, setOrders] = useState<TakeProfitOrder[]>(() => engine.vault.data.takeProfits?.filter(o => o.launchId === id) ?? []);
   const [targetCap, setTargetCap] = useState('');
   const [stepPct, setStepPct] = useState('25');
+  const [stepDir, setStepDir] = useState<'up' | 'down'>('up');
   const [stepWallet, setStepWallet] = useState(() => l?.wallets.length ? '0' : '-1');
   const [marketCap, setMarketCap] = useState<number | null>(null);
   const [monitoring, setMonitoring] = useState(false);
   const [ladderError, setLadderError] = useState('');
   const targetNum = Number(targetCap);
-  const targetOk = targetCap !== '' && Number.isFinite(targetNum) && targetNum > 0 && (marketCap === null || targetNum > marketCap);
-  const targetHint = targetCap !== '' && marketCap !== null && Number.isFinite(targetNum) && targetNum <= marketCap ? `Set a target above the current ${usdFull(marketCap)}` : '';
+  const targetOk = targetCap !== '' && Number.isFinite(targetNum) && targetNum > 0 && (marketCap === null || (stepDir === 'up' ? targetNum > marketCap : targetNum < marketCap));
+  const targetHint = targetCap !== '' && marketCap !== null && Number.isFinite(targetNum) && targetNum > 0 && !targetOk ? (stepDir === 'up' ? `Set a target above the current ${usdFull(marketCap)}` : `Set a stop below the current ${usdFull(marketCap)}`) : '';
   const stopMonitor = useRef<(() => void) | null>(null);
   const checking = useRef(false);
   useEffect(() => { setSellSelected([false, ...(l?.wallets ?? []).map(() => true)]); setSellPct(null); setStepWallet(l?.wallets.length ? '0' : '-1'); }, [id]);
@@ -965,7 +970,8 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
       if (!Number.isInteger(walletIndex) || walletIndex < -1 || walletIndex >= l.wallets.length) throw new Error('Choose a wallet');
       const now = await currentMarketCapUsd(l.token);
       setMarketCap(now);
-      if (target <= now) throw new Error('Set a target above the current market cap');
+      if (stepDir === 'up' && target <= now) throw new Error('Set a target above the current market cap');
+      if (stepDir === 'down' && target >= now) throw new Error('Set a stop below the current market cap');
       const balance = await engine.tokenBalance(l, walletIndex);
       if (balance <= 0n) throw new Error('This wallet has no tokens to sell');
       const amount = balance * BigInt(percent) / 100n;
@@ -974,7 +980,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
         .filter(o => o.launchId === id && o.walletIndex === walletIndex && ['armed', 'sending', 'review'].includes(o.status))
         .reduce((sum, o) => sum + BigInt(o.tokenAmount), 0n);
       if (reserved + amount > balance) throw new Error('These steps reserve more tokens than this wallet holds');
-      const order: TakeProfitOrder = { id: crypto.randomUUID(), launchId: id, walletIndex, targetMarketCapUsd: target, percent, tokenAmount: amount.toString(), status: 'armed', createdAt: Date.now() };
+      const order: TakeProfitOrder = { id: crypto.randomUUID(), launchId: id, walletIndex, targetMarketCapUsd: target, percent, direction: stepDir, tokenAmount: amount.toString(), status: 'armed', createdAt: Date.now() };
       await engine.vault.update(d => { (d.takeProfits ??= []).push(order); });
       showOrders();
       setTargetCap('');
@@ -1012,12 +1018,13 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
         const cap = await currentMarketCapUsd(l.token!);
         setMarketCap(cap);
         setLadderError('');
+        const hit = (o: TakeProfitOrder, c: number) => (o.direction === 'down' ? c <= o.targetMarketCapUsd : c >= o.targetMarketCapUsd);
         const due = (engine.vault.data.takeProfits ?? [])
-          .filter(o => o.launchId === id && o.status === 'armed' && cap >= o.targetMarketCapUsd)
+          .filter(o => o.launchId === id && o.status === 'armed' && hit(o, cap))
           .sort((a, b) => a.targetMarketCapUsd - b.targetMarketCapUsd)[0];
         if (!due) return;
         // Recheck immediately before sending; a stale price must never trigger a sale.
-        if (await currentMarketCapUsd(l.token!) < due.targetMarketCapUsd) return;
+        if (!hit(due, await currentMarketCapUsd(l.token!))) return;
         await engine.vault.update(d => { const o = d.takeProfits?.find(x => x.id === due.id); if (o) o.status = 'sending'; });
         showOrders();
         try {
@@ -1176,8 +1183,8 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
         <section className="card take-profit">
           <div className="take-profit-head">
             <div>
-              <h2>Take profit</h2>
-              <p className="note">Sell part of one wallet when the market cap reaches a target</p>
+              <h2>Auto-sell</h2>
+              <p className="note">Sell part of one wallet when the market cap climbs to a target, or falls to a stop</p>
             </div>
             <div className="take-profit-status">
               <span className={monitoring ? 'status status-live' : 'status status-pending'}>{monitoring ? 'Watching' : 'Paused'}</span>
@@ -1185,7 +1192,7 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
             </div>
           </div>
 
-          <Ladder now={marketCap} steps={orders.map(o => ({ id: o.id, target: o.targetMarketCapUsd, label: `${o.percent}% · ${(pickerWallets.find(w => w.idx === o.walletIndex)?.label ?? 'Wallet').replace('Dev wallet', 'Dev')}`, status: o.status }))} />
+          <Ladder now={marketCap} steps={orders.map(o => ({ id: o.id, target: o.targetMarketCapUsd, label: `${o.direction === 'down' ? 'Stop · ' : ''}${o.percent}% · ${(pickerWallets.find(w => w.idx === o.walletIndex)?.label ?? 'Wallet').replace('Dev wallet', 'Dev')}`, status: o.status }))} />
 
           <div className="take-profit-form">
             <div className="field"><span>Wallet to sell from</span>
@@ -1198,10 +1205,16 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
                 ))}
               </div>
             </div>
-            <label className="field"><span>Target market cap</span>
+            <div className="field"><span>When the market cap</span>
+              <div className="fee-presets dir-presets" role="group" aria-label="Direction">
+                <button type="button" className="fee-preset" aria-pressed={stepDir === 'up'} disabled={monitoring} onClick={() => { setStepDir('up'); setLadderError(''); }}>Climbs to · take profit</button>
+                <button type="button" className="fee-preset" aria-pressed={stepDir === 'down'} disabled={monitoring} onClick={() => { setStepDir('down'); setLadderError(''); }}>Falls to · stop-loss</button>
+              </div>
+            </div>
+            <label className="field"><span>{stepDir === 'up' ? 'Target market cap' : 'Stop market cap'}</span>
               <span className="input-prefix">
                 <em>$</em>
-                <input className="input mono" inputMode="decimal" placeholder={marketCap !== null ? String(Math.ceil(marketCap * 3 / 1000) * 1000) : '10000'} value={targetCap} disabled={monitoring} onChange={e => { setTargetCap(e.target.value.replace(/[^\d.]/g, '')); setLadderError(''); }} />
+                <input className="input mono" inputMode="decimal" placeholder={marketCap !== null ? String(stepDir === 'up' ? Math.ceil(marketCap * 3 / 1000) * 1000 : Math.max(100, Math.floor(marketCap / 2 / 100) * 100)) : '10000'} value={targetCap} disabled={monitoring} onChange={e => { setTargetCap(e.target.value.replace(/[^\d.]/g, '')); setLadderError(''); }} />
               </span>
             </label>
             <div className="field"><span>Share of that wallet</span>
@@ -1216,8 +1229,8 @@ function LaunchDetail({ engine, id, onChange, back }: { engine: Engine; id: stri
           {orders.length > 0 && <div className="take-profit-list">
             {orders.slice().sort((a, b) => a.targetMarketCapUsd - b.targetMarketCapUsd).map(o => (
               <div className="take-profit-row" key={o.id}>
-                <span className="mono num">{usdFull(o.targetMarketCapUsd)}</span>
-                <span>{o.percent}% of {pickerWallets.find(w => w.idx === o.walletIndex)?.label ?? 'wallet'}</span>
+                <span className="mono num">{o.direction === 'down' ? '↓' : '↑'} {usdFull(o.targetMarketCapUsd)}</span>
+                <span>{o.percent}% of {pickerWallets.find(w => w.idx === o.walletIndex)?.label ?? 'wallet'}{o.direction === 'down' ? ' · stop-loss' : ''}</span>
                 <span className={`status status-${o.status === 'filled' ? 'live' : o.status === 'armed' || o.status === 'sending' ? 'pending' : 'failed'}`}>{stepStatus(o.status)}</span>
                 <span className="take-profit-row-actions">
                   {o.error && <span className="secondary" title={o.error}>Sale failed</span>}

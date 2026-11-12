@@ -1742,3 +1742,40 @@ button.account-chip:hover { border-color: rgba(239, 233, 222, 0.16); }
 .page-narrow { max-width: 824px; margin-left: auto; margin-right: auto; }
 .page-narrow .wallet-one { max-width: none; }
 @media (max-width: 720px) { .wallet-one .wallet-row { grid-template-columns: minmax(0, 1fr) 64px auto; padding-right: 4px; } .wallet-one .wallet-row .btn { padding: 0 8px; } }
+
+/* Traders: watch other wallets */
+.tr-add { display: flex; gap: 8px; max-width: 560px; }
+.tr-add .input { height: 40px; }
+.tr-table .table-row { grid-template-columns: minmax(0, 1.6fr) 130px 110px 150px 44px; height: 56px; }
+.tr-row { padding-right: 8px; }
+.tr-open { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.tr-ava { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line); background: var(--deep); color: var(--clay-ink); font-size: 12px; text-transform: uppercase; cursor: pointer; }
+.tr-ava:hover { border-color: rgba(200, 105, 58, 0.6); }
+.tr-who { display: grid; gap: 1px; min-width: 0; text-align: left; }
+.tr-who .link-btn { font-size: 12px; text-align: left; color: var(--text-2); }
+.tr-who .link-btn:hover { color: var(--text); }
+.tr-name { border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 500; padding: 0; min-width: 0; width: 100%; }
+.tr-name:focus { outline: none; border-bottom: 1px dashed var(--line); }
+.tr-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+.tr-holdings .table-row { grid-template-columns: minmax(0, 1.4fr) 120px 90px 110px; height: auto; min-height: 56px; padding-top: 8px; padding-bottom: 8px; }
+.tr-trades .table-row { grid-template-columns: minmax(0, 1fr) 90px 70px; height: 44px; }
+.tr-trade { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.tr-trade b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tr-side { width: 20px; height: 20px; flex: none; display: grid; place-items: center; border-radius: 6px; font-size: 11px; font-weight: 600; }
+.tr-side.up { background: rgba(76, 195, 138, 0.14); }
+.tr-side.down { background: rgba(229, 72, 77, 0.14); }
+@media (max-width: 960px) {
+  .tr-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 720px) {
+  .tr-table .table-row { grid-template-columns: minmax(0, 1.6fr) 104px 44px; }
+  .tr-table .table-row > :nth-child(2), .tr-table .table-row > :nth-child(3) { display: none; }
+  .tr-table .table-row > :nth-child(4) { display: block; }
+  .tr-holdings .table-row { grid-template-columns: minmax(0, 1.4fr) 100px 90px; }
+  .tr-holdings .table-row > :nth-child(3) { display: none; }
+  .tr-holdings .table-row > :nth-child(4) { display: block; }
+}
+.dir-presets { display: flex; flex-wrap: wrap; }
+.dir-presets .fee-preset { flex: none; white-space: nowrap; padding: 0 14px; }
+.dir-presets { display: flex; flex-wrap: wrap; }
+.dir-presets .fee-preset { flex: none; white-space: nowrap; padding: 0 14px; }

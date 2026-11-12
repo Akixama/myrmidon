@@ -15,6 +15,7 @@ export interface TakeProfitOrder {
   walletIndex: number; // -1 = creator; otherwise bundle wallet index
   targetMarketCapUsd: number;
   percent: number; // share of the wallet's balance when the order was made
+  direction?: 'up' | 'down'; // down = stop-loss: sell when the market cap falls to the target
   tokenAmount: string;
   status: 'armed' | 'sending' | 'filled' | 'review' | 'failed';
   createdAt: number;

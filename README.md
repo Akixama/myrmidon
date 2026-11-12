@@ -19,7 +19,7 @@ Live at **https://myrimdon.com**. A website (and later a Telegram bot) for launc
 
 - **Sell 25 / 50 / 100%** from the wallets you tick, in one transaction paid by the dev wallet. Wallets that used Same transaction need no gas of their own: they get pointed at KitAccount inside that transaction, and each one only obeys the dev wallet it signed for.
 - **Collect** moves every wallet's tokens and HYPE back to the dev wallet.
-- **Take profit**: steps that sell part of one wallet when the market cap reaches a target, shown on a market-cap ladder. They run only while the tab is open and unlocked. Market cap comes from Agora's public token feed.
+- **Auto-sell** (take profit and stop-loss): steps that sell part of one wallet when the market cap climbs to a target or falls to a stop, shown on a market-cap ladder. They run only while the tab is open and unlocked. Market cap comes from Agora's public token feed.
 
 ## Tokens: every coin on Elysium
 
@@ -33,6 +33,7 @@ Live at **https://myrimdon.com**. A website (and later a Telegram bot) for launc
   - separate buys: each wallet sends its own and receives its own;
   - selling: the dev wallet gathers the chosen wallets' tokens (as Collect does), sells them in one transaction, then sends exactly the HYPE that came in to your connected wallet.
 - **Portfolio**: every coin held across your connected wallet, the launch wallet and your saved wallets, grouped by coin: what it's worth (HYPE and dollars), what it cost, profit or loss, and which wallets hold it, plus totals (worth, HYPE, profit and loss, profit taken). It reads Agora's `/wallets/{address}`, one paced request per wallet every 90 seconds. A coin launched or bought here opens its own page (Sell, Take profit); any other opens its Tokens page.
+- **Traders**: watch any wallet — paste an address and see its worth, HYPE, profit and loss, coins held and latest trades (Agora's `/wallets` feed, refreshed every minute). The list is private to the browser (localStorage `myrimdon.traders`); each trader has its own page at `/traders/{address}`.
 - **Your trades on the chart**: each coin's chart marks your buys (B, under the candle) and sells (S, over it) with their HYPE size, from every wallet of yours (Agora's `/wallets/{address}/trades`, cached a minute).
 - **Coin details**: description, tax and where it goes (creator, holders, burn, platform), all-time high, buys and sells over 24h, where it trades, creator and launch time.
 - **Filters**: market cap range, 24h volume, 24h trades, how recently it launched, and hiding copies (the same name and ticker launched again and again; on by default). Agora's list has no filters, so they run on each column's latest 60 coins, instantly and without new requests. They're remembered in this browser.
